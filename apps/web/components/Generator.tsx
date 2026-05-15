@@ -4,15 +4,31 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 
 import {
   Asset,
+  AssetSource,
   EditPlan,
+  HealthConfig,
   Project,
+  RenderJob,
+  SourceSearchResult,
   analyzeAsset,
+  createFeedback,
   createProject,
+  deleteAsset,
+  deleteProject,
+  editPlanDownloadUrl,
+  generateFromText,
   generatePlans,
+  getConfigStatus,
+  getRenderJob,
+  importSourceAsset,
+  listAssetSources,
   listAssets,
   listEditPlans,
   listProjects,
+  listRenderJobs,
   rerenderEditPlan,
+  rerenderEditPlanAsync,
+  searchAssetSources,
   updateEditPlan,
   uploadAsset,
 } from "../lib/api";
@@ -122,8 +138,9 @@ export function Generator() {
   const [targetPlatform, setTargetPlatform] = useState("douyin");
   const [aspectRatio, setAspectRatio] = useState("9:16");
   const [creativeTone, setCreativeTone] = useState("auto");
-  const [aiProvider, setAiProvider] = useState("gemini");
-  const [userGoal, setUserGoal] = useState("剪出 3 条可以直接发的短视频");
+  const [aiProvider, setAiProvider] = useState("doubao");
+  const [userGoal, setUserGoal] = useState("根据上传素材生成 3 条不同风格短片：素材匹配风、动漫风、季节氛围风。");
+  const [ideaText, setIdeaText] = useState("做一条 AI 获客销售系统的短视频，突出自动找客户、自动跟进、提升成交效率。");
   const [file, setFile] = useState<File | null>(null);
   const [analysisFile, setAnalysisFile] = useState<File | null>(null);
   const [analysisResult, setAnalysisResult] = useState<Record<string, any> | null>(null);
@@ -137,16 +154,33 @@ export function Generator() {
   const [libraryProjects, setLibraryProjects] = useState<Project[]>([]);
   const [libraryAssets, setLibraryAssets] = useState<Record<string, Asset[]>>({});
   const [libraryPlans, setLibraryPlans] = useState<EditPlan[]>([]);
+  const [libraryRenderJobs, setLibraryRenderJobs] = useState<RenderJob[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [selectedCoverPlanId, setSelectedCoverPlanId] = useState("");
   const [coverTitle, setCoverTitle] = useState("");
+  const [assetSources, setAssetSources] = useState<AssetSource[]>([]);
+  const [sourceQuery, setSourceQuery] = useState("AI sales background");
+  const [sourceProvider, setSourceProvider] = useState("pexels");
+  const [sourceKind, setSourceKind] = useState("videos");
+  const [sourceSearch, setSourceSearch] = useState<SourceSearchResult | null>(null);
+  const [sourceLoading, setSourceLoading] = useState(false);
+  const [sourceSavingId, setSourceSavingId] = useState("");
+  const [feedbackSavingId, setFeedbackSavingId] = useState("");
+  const [configStatus, setConfigStatus] = useState<HealthConfig | null>(null);
 
   const allPlans = useMemo(() => [...plans, ...libraryPlans], [plans, libraryPlans]);
   const selectedCoverPlan = allPlans.find((item) => item.id === selectedCoverPlanId) ?? allPlans[0];
 
   useEffect(() => {
+    void refreshConfigStatus();
+  }, []);
+
+  useEffect(() => {
     if ((view === "works" || view === "cover") && libraryProjects.length === 0) {
       void refreshLibrary();
+    }
+    if (view === "templates" && assetSources.length === 0) {
+      void refreshAssetSources();
     }
   }, [view]);
 
@@ -157,10 +191,18 @@ export function Generator() {
     }
   }, [selectedCoverPlan, selectedCoverPlanId]);
 
+  async function refreshConfigStatus() {
+    try {
+      setConfigStatus(await getConfigStatus());
+    } catch {
+      setConfigStatus(null);
+    }
+  }
+
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!file) {
-      setError("请先选择一个视频文件。");
+    if (!file && !asset) {
+      setError("请先选择一个视频文件，或从素材库导入一个视频。");
       return;
     }
 
@@ -168,17 +210,23 @@ export function Generator() {
     setPlans([]);
     try {
       setStep("creating");
-      const createdProject = await createProject(projectName);
+      const createdProject = project ?? (await createProject(projectName));
       setProject(createdProject);
 
-      setStep("uploading");
-      const uploadedAsset = await uploadAsset(createdProject.id, file);
-      setAsset(uploadedAsset);
+      let selectedAsset = asset;
+      if (file) {
+        setStep("uploading");
+        selectedAsset = await uploadAsset(createdProject.id, file);
+        setAsset(selectedAsset);
+      }
+      if (!selectedAsset) {
+        throw new Error("没有可用素材。");
+      }
 
       setStep("generating");
       const generatedPlans = await generatePlans({
         projectId: createdProject.id,
-        assetId: uploadedAsset.id,
+        assetId: selectedAsset.id,
         targetPlatform,
         aspectRatio,
         versionCount: 3,
@@ -192,6 +240,44 @@ export function Generator() {
     } catch (err) {
       setStep("error");
       setError(err instanceof Error ? err.message : "生成失败");
+    }
+  }
+
+  async function generateIdeaVideo() {
+    if (!ideaText.trim()) {
+      setError("请先输入一个视频想法。");
+      return;
+    }
+
+    setError("");
+    setPlans([]);
+    setAsset(null);
+    try {
+      setStep("generating");
+      const generatedPlans = await generateFromText({
+        idea: ideaText,
+        projectName,
+        targetPlatform,
+        aspectRatio,
+        versionCount: 3,
+        creativeTone,
+        aiProvider,
+      });
+      if (generatedPlans[0]) {
+        setProject({
+          id: generatedPlans[0].project_id,
+          name: projectName,
+          status: "planned",
+          created_at: "",
+          updated_at: "",
+        });
+      }
+      setPlans(generatedPlans);
+      setStep("done");
+      await refreshLibrary();
+    } catch (err) {
+      setStep("error");
+      setError(err instanceof Error ? err.message : "文字生成视频失败");
     }
   }
 
@@ -211,7 +297,7 @@ export function Generator() {
       const uploadedAsset = await uploadAsset(createdProject.id, analysisFile);
       setAsset(uploadedAsset);
       setStep("generating");
-      const result = await analyzeAsset(createdProject.id, uploadedAsset.id);
+      const result = await analyzeAsset(createdProject.id, uploadedAsset.id, aiProvider);
       setAnalysisResult(result);
       setStep("done");
       await refreshLibrary();
@@ -228,12 +314,13 @@ export function Generator() {
       setLibraryProjects(projects);
       const pairs = await Promise.all(
         projects.slice(0, 12).map(async (item) => {
-          const [projectAssets, projectPlans] = await Promise.all([listAssets(item.id), listEditPlans(item.id)]);
-          return { project: item, assets: projectAssets, plans: projectPlans };
+          const [projectAssets, projectPlans, projectJobs] = await Promise.all([listAssets(item.id), listEditPlans(item.id), listRenderJobs(item.id)]);
+          return { project: item, assets: projectAssets, plans: projectPlans, jobs: projectJobs };
         }),
       );
       setLibraryAssets(Object.fromEntries(pairs.map((item) => [item.project.id, item.assets])));
       setLibraryPlans(pairs.flatMap((item) => item.plans));
+      setLibraryRenderJobs(pairs.flatMap((item) => item.jobs));
     } finally {
       setLibraryLoading(false);
     }
@@ -252,11 +339,19 @@ export function Generator() {
         bgm_style: String(item.plan.bgm?.style ?? "tech_pulse"),
         bgm_volume: Number(item.plan.bgm?.volume ?? 0.22),
       });
-      const rendered = await rerenderEditPlan(updated.id);
+      replacePlan(updated);
+      replaceLibraryPlan(updated);
+      const jobStart = await rerenderEditPlanAsync(updated.id);
+      const job = await waitForRenderJob(jobStart.job_id);
+      await refreshLibrary();
+      const [rendered] = await listEditPlans(updated.project_id).then((items) => items.filter((plan) => plan.id === updated.id));
+      if (!rendered) {
+        throw new Error(job.error_message || "重渲染完成，但未找到更新后的方案。");
+      }
       replacePlan(rendered);
       replaceLibraryPlan(rendered);
-      if (rendered.status === "render_failed") {
-        setEditError(String(rendered.plan.render_error ?? "重渲染失败"));
+      if (rendered.status === "render_failed" || job.status === "failed") {
+        setEditError(String(rendered.plan.render_error ?? job.error_message ?? "重渲染失败"));
       }
     } catch (err) {
       setEditError(err instanceof Error ? err.message : "编辑失败");
@@ -287,6 +382,109 @@ export function Generator() {
     } finally {
       setEditingId("");
     }
+  }
+
+  async function waitForRenderJob(jobId: string) {
+    for (let index = 0; index < 120; index += 1) {
+      const job = await getRenderJob(jobId);
+      setLibraryRenderJobs((current) => [job, ...current.filter((item) => item.id !== job.id)]);
+      if (job.status === "succeeded" || job.status === "failed") {
+        return job;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    }
+    throw new Error("渲染任务超时，请稍后刷新作品页查看。");
+  }
+
+  async function refreshAssetSources() {
+    setSourceLoading(true);
+    try {
+      setAssetSources(await listAssetSources());
+    } finally {
+      setSourceLoading(false);
+    }
+  }
+
+  async function runSourceSearch() {
+    setSourceLoading(true);
+    try {
+      setSourceSearch(await searchAssetSources(sourceQuery, sourceKind, sourceProvider));
+    } catch (err) {
+      setSourceSearch({ source: "pexels", status: "failed", items: [], error: err instanceof Error ? err.message : "素材搜索失败" });
+    } finally {
+      setSourceLoading(false);
+    }
+  }
+
+  async function saveSourceAsset(item: Record<string, any>) {
+    const downloadUrl = String(item.download_url ?? "");
+    if (!downloadUrl) {
+      setError("这个素材没有可下载地址。");
+      return;
+    }
+    setSourceSavingId(String(item.id ?? downloadUrl));
+    setError("");
+    try {
+      const targetProject = project ?? (await createProject(projectName || "素材库项目"));
+      setProject(targetProject);
+      const itemType = String(item.type ?? "video");
+      const extension = itemType === "image" ? "jpg" : itemType === "audio" ? "mp3" : "mp4";
+      const imported = await importSourceAsset(targetProject.id, {
+        download_url: downloadUrl,
+        filename: `${sourceSearch?.source ?? "asset"}-${String(item.id ?? "asset")}.${extension}`,
+        source: sourceSearch?.source ?? "pexels",
+        source_url: String(item.source_url ?? ""),
+        license: String(item.license ?? ""),
+        author: String(item.author ?? ""),
+        asset_type: itemType,
+      });
+      setAsset(imported);
+      setFile(null);
+      setView("create");
+      await refreshLibrary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "素材入库失败");
+    } finally {
+      setSourceSavingId("");
+    }
+  }
+
+  async function sendPlanFeedback(item: EditPlan, action: string) {
+    setFeedbackSavingId(`${item.id}:${action}`);
+    try {
+      await createFeedback(item.id, action);
+      await refreshLibrary();
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "反馈保存失败");
+    } finally {
+      setFeedbackSavingId("");
+    }
+  }
+
+  async function useAsset(projectItem: Project, assetItem: Asset) {
+    setProject(projectItem);
+    setAsset(assetItem);
+    setProjectName(projectItem.name);
+    setFile(null);
+    setView("create");
+  }
+
+  async function removeAsset(projectId: string, assetId: string) {
+    await deleteAsset(projectId, assetId);
+    if (asset?.id === assetId) {
+      setAsset(null);
+    }
+    await refreshLibrary();
+  }
+
+  async function removeProject(projectId: string) {
+    await deleteProject(projectId);
+    if (project?.id === projectId) {
+      setProject(null);
+      setAsset(null);
+      setPlans([]);
+    }
+    await refreshLibrary();
   }
 
   function applyTemplate(template: (typeof templates)[number]) {
@@ -358,8 +556,8 @@ export function Generator() {
         <section className="homeHero">
           <div className="heroCopy">
             <p className="eyebrow">AI video studio</p>
-            <h1>把长视频变成可发布短片</h1>
-            <p className="introText">上传素材后，自动完成素材理解、剪辑策略、封面、字幕、BGM 和预览渲染。</p>
+            <h1>输入想法或上传素材，生成 3 种风格短片</h1>
+            <p className="introText">可以直接写一句创意生成动态图文视频，也可以上传长视频让 AI 理解画面后自动剪辑。</p>
             <div className="heroActions">
               <button className="button compactButton" type="button" onClick={() => setView("templates")}>选择模板</button>
               <button className="ghostButton" type="button" onClick={() => setView("analysis")}>先分析素材</button>
@@ -369,6 +567,7 @@ export function Generator() {
             <div className="heroMetric"><strong>3</strong><span>自动生成方案</span></div>
             <div className="heroMetric"><strong>9:16</strong><span>默认竖屏出片</span></div>
             <div className="heroMetric"><strong>AI</strong><span>视觉理解 + 策略</span></div>
+            <ConfigStrip />
           </div>
         </section>
 
@@ -376,8 +575,11 @@ export function Generator() {
           <div className="panelTitle"><span>生成设置</span><strong>01</strong></div>
           <form onSubmit={onSubmit}>
             <ProjectFormFields />
-            <button className="button" disabled={isWorking} type="submit">{isWorking ? "生成中..." : "上传并生成剪辑方案"}</button>
+            <button className="button" disabled={isWorking} type="submit">{isWorking ? "生成中..." : asset && !file ? "用当前素材生成剪辑方案" : "上传并生成剪辑方案"}</button>
           </form>
+          <button className="secondaryButton fullButton" disabled={isWorking} type="button" onClick={() => void generateIdeaVideo()}>
+            {isWorking ? "生成中..." : "不上传素材，直接文字成片"}
+          </button>
           <StatusBlock />
         </section>
 
@@ -411,6 +613,46 @@ export function Generator() {
               <button className="button" type="button" onClick={() => applyTemplate(item)}>套用模板</button>
             </article>
           ))}
+        </section>
+        <section className="panel sourcePanel">
+          <div className="panelTitle"><span>开源/免费素材源</span><strong>{assetSources.length || "待加载"}</strong></div>
+          <div className="sourceSearch">
+            <input className="input" value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)} />
+            <select className="select" value={sourceProvider} onChange={(event) => {
+              setSourceProvider(event.target.value);
+              setSourceKind(event.target.value === "freesound" ? "audio" : "videos");
+            }}>
+              <option value="pexels">Pexels 视频/图片</option>
+              <option value="freesound">Freesound 音效</option>
+            </select>
+            <button className="button compactButton" type="button" onClick={() => void runSourceSearch()}>{sourceLoading ? "搜索中..." : "搜索素材"}</button>
+          </div>
+          {sourceSearch?.note && <p className="muted">{sourceSearch.note}</p>}
+          {sourceSearch?.error && <p className="muted">{sourceSearch.error}</p>}
+          {sourceSearch && sourceSearch.items.length > 0 && (
+            <div className="sourceResultGrid">
+              {sourceSearch.items.slice(0, 6).map((item) => (
+                <div className="sourceItem" key={String(item.id)}>
+                  {item.preview_url && <img src={String(item.preview_url)} alt={String(item.author ?? "素材预览")} />}
+                  <strong>{String(item.type ?? "素材")} · {String(item.license ?? "")}</strong>
+                  <span>{String(item.author ?? "Pexels")}</span>
+                  <div className="sourceActions">
+                    <a href={String(item.source_url ?? item.download_url ?? "#")} target="_blank" rel="noreferrer">查看来源</a>
+                    <button className="miniButton" type="button" disabled={sourceSavingId === String(item.id ?? item.download_url)} onClick={() => void saveSourceAsset(item)}>
+                      {sourceSavingId === String(item.id ?? item.download_url) ? "入库中..." : "加入素材库"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="sourceList">
+            {assetSources.map((source) => (
+              <p className="muted" key={source.id}>
+                <strong>{source.name}</strong> · {source.types.join(" / ")} · {source.license}
+              </p>
+            ))}
+          </div>
         </section>
       </main>
     );
@@ -522,16 +764,25 @@ export function Generator() {
           {libraryProjects.length === 0 && <div className="panel emptyPanel">还没有项目。先去一键成片上传一个视频。</div>}
           {libraryProjects.map((item) => {
             const projectPlans = libraryPlans.filter((plan) => plan.project_id === item.id);
+            const projectJobs = libraryRenderJobs.filter((job) => job.project_id === item.id);
             return (
               <article className="workCard" key={item.id}>
                 <h3>{item.name}</h3>
-                <p><span className="pill">{item.status}</span><span className="pill">{projectPlans.length} 个方案</span></p>
+                <p><span className="pill">{item.status}</span><span className="pill">{projectPlans.length} 个方案</span><span className="pill">{projectJobs.length} 个渲染任务</span></p>
                 {(libraryAssets[item.id] ?? []).map((projectAsset) => (
-                  <p className="muted" key={projectAsset.id}>{projectAsset.filename} · {projectAsset.duration_seconds ?? "-"}s</p>
+                  <div className="assetRow" key={projectAsset.id}>
+                    <span>{projectAsset.filename} · {projectAsset.duration_seconds ?? "-"}s</span>
+                    <button className="miniButton" type="button" onClick={() => void useAsset(item, projectAsset)}>用它生成</button>
+                    <button className="miniButton danger" type="button" onClick={() => void removeAsset(item.id, projectAsset.id)}>删除</button>
+                  </div>
+                ))}
+                {projectJobs.slice(0, 3).map((job) => (
+                  <p className="muted" key={job.id}>渲染：{renderJobLabel(job)} · {job.progress}%{job.error_message ? ` · ${job.error_message}` : ""}</p>
                 ))}
                 <div className="miniPreviewGrid">
                   {projectPlans.slice(0, 3).map((plan) => <MiniPreview plan={plan} key={plan.id} />)}
                 </div>
+                <button className="miniButton danger" type="button" onClick={() => void removeProject(item.id)}>删除项目</button>
               </article>
             );
           })}
@@ -591,6 +842,7 @@ export function Generator() {
         <label className="field"><span className="label">画面比例</span><RatioSelect /></label>
         <label className="field"><span className="label">效果基调</span><ToneSelect /></label>
         <label className="field"><span className="label">AI 模型</span><ModelSelect /></label>
+        <label className="field"><span className="label">文字想法成片</span><textarea className="textarea" value={ideaText} onChange={(event) => setIdeaText(event.target.value)} placeholder="例如：做一条喜庆开业活动短视频，要热闹、有烟花、适合抖音发布。" /></label>
         <label className="field"><span className="label">生成目标</span><textarea className="textarea" value={userGoal} onChange={(event) => setUserGoal(event.target.value)} /></label>
       </>
     );
@@ -621,8 +873,8 @@ export function Generator() {
   function ToneSelect() {
     return (
       <select className="select" value={creativeTone} onChange={(event) => setCreativeTone(event.target.value)}>
-        <option value="auto">AI 自动判断</option>
-        <option value="festival">喜庆烟花</option>
+        <option value="auto">AI 自动三风格</option>
+        <option value="festival">喜庆 / 动漫 / 季节三风格</option>
         <option value="cinematic">电影风</option>
         <option value="anime">动漫风</option>
         <option value="high_energy">高能卡点</option>
@@ -634,6 +886,8 @@ export function Generator() {
   function ModelSelect() {
     return (
       <select className="select" value={aiProvider} onChange={(event) => setAiProvider(event.target.value)}>
+        <option value="doubao">豆包 / 火山方舟（默认）</option>
+        <option value="openai">OpenAI 官方模型</option>
         <option value="gemini">Gemini Flash 免费层（推荐视频理解）</option>
         <option value="openrouter_free">OpenRouter 免费路由（备选）</option>
         <option value="ollama">本地 Ollama 多模态（无云端费用）</option>
@@ -665,11 +919,19 @@ export function Generator() {
         <h3>方案 {index + 1}：{String(item.plan.title ?? "未命名方案")}</h3>
         <p>{String(item.plan.hook ?? "暂无钩子文案")}</p>
         <p className="muted">时长：{item.duration_seconds ?? item.plan.duration ?? "-"} 秒</p>
-        <p><span className="pill">{item.target_platform}</span><span className="pill">{item.aspect_ratio}</span><span className="pill">{item.plan.preview_type === "rendered_clip" ? "已渲染预览" : item.status}</span></p>
+        <p><span className="pill">{item.target_platform}</span><span className="pill">{item.aspect_ratio}</span><span className="pill">{["rendered_clip", "text_rendered_clip"].includes(String(item.plan.preview_type)) ? "已渲染预览" : item.status}</span></p>
         <p className="muted">AI 风格：{String(item.plan.visual_style ?? "-")} / {String(item.plan.effect_style ?? "-")} / {String(item.plan.bgm?.style ?? "-")}</p>
         {item.plan.analysis_summary && <p className="muted">素材理解：{String(item.plan.analysis_summary)}</p>}
         {item.plan.strategy_note && <p className="muted">策略：{String(item.plan.strategy_note)}</p>}
+        {item.plan.broll_asset && <p className="muted">叠加画面素材：{String(item.plan.broll_asset.filename ?? "-")}</p>}
+        {item.plan.sfx_asset && <p className="muted">混入音频素材：{String(item.plan.sfx_asset.filename ?? "-")}</p>}
         <p className="muted">{String(item.plan.publish_copy?.caption ?? "")}</p>
+        {typeof item.plan.preview_url === "string" && <a className="downloadButton" href={editPlanDownloadUrl(item.id)}>下载成片</a>}
+        <div className="feedbackBar">
+          <button className="miniButton" disabled={feedbackSavingId === `${item.id}:like`} onClick={() => void sendPlanFeedback(item, "like")} type="button">喜欢</button>
+          <button className="miniButton" disabled={feedbackSavingId === `${item.id}:use`} onClick={() => void sendPlanFeedback(item, "use")} type="button">采用</button>
+          <button className="miniButton" disabled={feedbackSavingId === `${item.id}:dislike`} onClick={() => void sendPlanFeedback(item, "dislike")} type="button">不喜欢</button>
+        </div>
         {editable && <PlanEditor item={item} />}
       </article>
     );
@@ -684,9 +946,21 @@ export function Generator() {
           <label className="field"><span className="label">模板选择</span><select className="select" value={String(item.plan.visual_style ?? "vivid_pain_point")} onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, visual_style: event.target.value }))}>{visualOptions()}</select></label>
           <label className="field"><span className="label">BGM 配置</span><select className="select" value={String(item.plan.bgm?.style ?? "tech_pulse")} onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, bgm: { ...(plan.bgm ?? {}), style: event.target.value } }))}>{bgmOptions()}</select></label>
         </div>
-        <label className="field"><span className="label">BGM 音量：{Number(item.plan.bgm?.volume ?? 0.22).toFixed(2)}</span><input type="range" min="0" max="0.8" step="0.01" value={Number(item.plan.bgm?.volume ?? 0.22)} onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, bgm: { ...(plan.bgm ?? {}), volume: Number(event.target.value) } }))} /></label>
+        <label className="field"><span className="label">BGM 音量：{Number(item.plan.bgm?.volume ?? 0.34).toFixed(2)}</span><input type="range" min="0" max="0.8" step="0.01" value={Number(item.plan.bgm?.volume ?? 0.34)} onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, bgm: { ...(plan.bgm ?? {}), volume: Number(event.target.value) } }))} /></label>
         <button className="button" type="button" disabled={editingId === item.id} onClick={() => void applyPlanEdit(item)}>{editingId === item.id ? "重渲染中..." : "应用并重渲染"}</button>
         {editError && <p className="muted">{editError}</p>}
+      </div>
+    );
+  }
+
+  function ConfigStrip() {
+    const aiReady = configStatus ? Object.entries(configStatus.providers).filter(([, ready]) => ready).map(([name]) => name) : [];
+    const sourceReady = configStatus ? Object.entries(configStatus.asset_sources).filter(([, ready]) => ready).map(([name]) => name) : [];
+    return (
+      <div className="configStrip">
+        <span>AI：{aiReady.length ? aiReady.join(" / ") : "本地兜底"}</span>
+        <span>ASR：{configStatus?.asr.openai_whisper || configStatus?.asr.paraformer_public_callback ? "可用" : "未配置"}</span>
+        <span>素材源：{sourceReady.length ? sourceReady.join(" / ") : "需配置 Key"}</span>
       </div>
     );
   }
@@ -707,12 +981,12 @@ function EmptyWorkbench() {
     <div className="emptyWorkbench">
       <div className="timelineHeader">
         <strong>等待素材</strong>
-        <span>上传后这里会生成 3 条可预览短片</span>
+        <span>上传后这里会生成 3 条不同风格的可预览短片</span>
       </div>
       <div className="mockPreviewRow">
-        <div className="mockPhone"><span>痛点开场</span></div>
-        <div className="mockPhone"><span>高能卡点</span></div>
-        <div className="mockPhone"><span>产品卖点</span></div>
+        <div className="mockPhone"><span>素材匹配风</span></div>
+        <div className="mockPhone"><span>动漫热血风</span></div>
+        <div className="mockPhone"><span>季节氛围风</span></div>
       </div>
       <div className="timelineTracks">
         <span />
@@ -744,6 +1018,8 @@ function visualOptions() {
       <option value="clean_product">干净产品版</option>
       <option value="festival_bright">喜庆烟花版</option>
       <option value="cinematic_warm">电影质感版</option>
+      <option value="anime_pixel">动漫像素热血版</option>
+      <option value="winter_snow">季节雪景氛围版</option>
       <option value="anime_pop">动漫弹出版</option>
     </>
   );
@@ -756,10 +1032,20 @@ function bgmOptions() {
       <option value="upbeat_drive">高能节奏</option>
       <option value="warm_brand">温暖品牌</option>
       <option value="festival_pulse">喜庆热闹</option>
+      <option value="hot_blood">动漫热血</option>
+      <option value="sad_piano">季节钢琴</option>
       <option value="cinematic_rise">电影铺垫</option>
       <option value="anime_upbeat">动漫活力</option>
     </>
   );
+}
+
+function renderJobLabel(job: RenderJob) {
+  if (job.status === "succeeded") return "完成";
+  if (job.status === "failed") return "失败";
+  if (job.status === "running") return "进行中";
+  if (job.status === "queued") return "排队中";
+  return job.status;
 }
 
 function navClass(active: boolean) {

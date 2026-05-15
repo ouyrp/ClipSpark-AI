@@ -1,0 +1,178 @@
+import uuid
+
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.orm import Session
+
+from app.api.routes.generate import _prepare_plan_variant, _style_variants_for_asset
+from app.db.session import get_db
+from app.models.asset import Asset
+from app.models.edit_plan import EditPlan
+from app.models.project import Project
+from app.models.render_job import RenderJob
+from app.schemas.generate import EditPlanRead, TextGenerateRequest
+from app.services.ai.fallback import fallback_edit_plans
+from app.services.ai.free_provider import build_free_provider
+from app.services.effects.library import effect_options_for_prompt
+from app.services.intelligence.strategy import build_intelligence_context
+from app.services.storage.local_storage import LocalStorage
+from app.services.video.render_service import render_cover_image, render_text_video
+
+router = APIRouter(prefix="/text-generate", tags=["text-generate"])
+
+
+@router.post("", response_model=list[EditPlanRead])
+def generate_from_text(payload: TextGenerateRequest, request: Request, db: Session = Depends(get_db)) -> list[EditPlan]:
+    idea = payload.idea.strip()
+    if not idea:
+        return []
+
+    storage = LocalStorage()
+    idea_path = storage.uploads / f"{uuid.uuid4()}.txt"
+    idea_path.write_text(idea, encoding="utf-8")
+
+    project = Project(name=payload.project_name.strip() or _project_name_from_idea(idea))
+    db.add(project)
+    db.flush()
+
+    asset = Asset(
+        project_id=project.id,
+        type="text_idea",
+        filename="文字想法.txt",
+        original_url=str(idea_path),
+        duration_seconds=30,
+        width=1080,
+        height=1920,
+        fps=30,
+        asset_metadata={"idea": idea},
+    )
+    db.add(asset)
+    db.flush()
+
+    creative_tone = str(payload.creative_tone or "auto")
+    asset_analysis = {
+        "summary": f"文字想法：{idea}",
+        "vision": {"status": "text_only", "message": "本次没有上传视频素材，AI 会根据文字生成脚本、字幕、特效和 BGM。"},
+        "audio": {"status": "generated_bgm", "message": "无原始背景音，使用自动生成 BGM。"},
+        "frames": [],
+    }
+    context = {
+        "project_id": project.id,
+        "project_name": project.name,
+        "asset_id": asset.id,
+        "filename": asset.filename,
+        "duration_seconds": asset.duration_seconds,
+        "width": asset.width,
+        "height": asset.height,
+        "fps": asset.fps,
+        "target_platform": payload.target_platform,
+        "aspect_ratio": payload.aspect_ratio,
+        "version_count": payload.version_count,
+        "user_goal": idea,
+        "creative_tone": creative_tone,
+        "ai_provider": payload.ai_provider,
+        "effect_options": effect_options_for_prompt(creative_tone),
+        "asset_analysis": asset_analysis,
+        "text_to_video": True,
+    }
+    style_variants = _style_variants_for_asset(creative_tone, context)
+    context["style_variants"] = style_variants
+    context["strategy_intelligence"] = build_intelligence_context(context, db)
+
+    try:
+        plans = build_free_provider(payload.ai_provider).generate_edit_plans(context)
+    except Exception as exc:
+        plans = fallback_edit_plans({**context, "ai_error": str(exc)})
+    if len(plans) < payload.version_count:
+        fallback_plans = fallback_edit_plans({**context, "ai_error": "AI 返回方案数量不足，已自动补齐。"})
+        plans = plans + fallback_plans[len(plans) : payload.version_count]
+
+    edit_plans: list[EditPlan] = []
+    for index, plan in enumerate(plans[: payload.version_count]):
+        _prepare_plan_variant(plan, index, asset.duration_seconds, creative_tone, asset_analysis, style_variants)
+        _prepare_text_plan(plan, idea, index)
+        job = RenderJob(project_id=project.id, edit_plan_id="", status="running", progress=10)
+        try:
+            render_path = storage.new_render_path()
+            job.progress = 35
+            render_text_video(render_path, plan, payload.aspect_ratio)
+            cover_path = storage.new_cover_path()
+            job.progress = 80
+            render_cover_image(render_path, cover_path, plan, payload.aspect_ratio)
+            plan["preview_url"] = storage.public_url_for_path(render_path, str(request.base_url))
+            plan["cover_url"] = storage.public_url_for_path(cover_path, str(request.base_url))
+            plan["preview_type"] = "text_rendered_clip"
+            plan["render_features"] = [
+                "text_to_video",
+                "ai_script",
+                "title_overlay",
+                "subtitle_overlay",
+                "style_effect",
+                "auto_bgm_mix",
+                "source_audio_muted",
+            ]
+            job.status = "succeeded"
+            job.progress = 100
+            job.output_video_url = plan["preview_url"]
+            job.output_cover_url = plan["cover_url"]
+        except Exception as exc:
+            plan["preview_type"] = "render_failed"
+            plan["render_error"] = str(exc)
+            job.status = "failed"
+            job.progress = 100
+            job.error_message = str(exc)
+
+        edit_plan = EditPlan(
+            project_id=project.id,
+            asset_id=asset.id,
+            target_platform=payload.target_platform,
+            aspect_ratio=payload.aspect_ratio,
+            duration_seconds=plan.get("duration"),
+            plan=plan,
+            status="planned" if job.status == "succeeded" else "render_failed",
+        )
+        db.add(edit_plan)
+        db.flush()
+        job.edit_plan_id = edit_plan.id
+        db.add(job)
+        edit_plans.append(edit_plan)
+
+    project.status = "planned"
+    db.commit()
+    for edit_plan in edit_plans:
+        db.refresh(edit_plan)
+    return edit_plans
+
+
+def _prepare_text_plan(plan: dict, idea: str, index: int) -> None:
+    plan["duration"] = max(18, min(float(plan.get("duration") or 28), 35))
+    plan["source_audio_muted"] = True
+    plan["analysis_summary"] = "AI 已根据文字想法生成脚本、标题、字幕、特效和背景音乐。"
+    plan["strategy_note"] = "这是文字直出视频：无需上传素材，当前版本以动态图文、字幕包装、风格特效和自动 BGM 生成可预览短片。"
+    style_titles = ["烟花高光版", "动漫像素热血版", "季节情绪氛围版"]
+    idea_lines = _idea_lines(idea)
+    plan["title"] = f"{idea_lines[0]} · {style_titles[index % len(style_titles)]}"
+    plan["hook"] = idea[:34]
+    plan["caption_lines"] = [
+        idea_lines[0],
+        idea_lines[1] if len(idea_lines) > 1 else "AI 自动生成可发布短视频",
+        ["烟花特效 + 热闹 BGM", "像素风 + 热血 BGM", "飘雪氛围 + 情绪 BGM"][index % 3],
+    ]
+    publish_copy = plan.get("publish_copy") if isinstance(plan.get("publish_copy"), dict) else {}
+    publish_copy["caption"] = f"{idea[:48]} #AI短视频 #一键成片"
+    plan["publish_copy"] = publish_copy
+
+
+def _idea_lines(idea: str) -> list[str]:
+    clean = idea.replace("\n", " ").strip()
+    parts = [part.strip(" ，,。.!！?？") for part in clean.replace("，", "。").replace(",", "。").split("。")]
+    lines = [part for part in parts if part]
+    if not lines:
+        return ["文字想法成片"]
+    if len(lines) == 1 and len(lines[0]) > 18:
+        return [lines[0][:18], lines[0][18:36]]
+    return [line[:20] for line in lines[:2]]
+
+
+def _project_name_from_idea(idea: str) -> str:
+    clean = idea.replace("\n", " ").strip()
+    return clean[:24] or "文字生成短视频"

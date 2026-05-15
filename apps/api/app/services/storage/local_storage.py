@@ -2,6 +2,7 @@ import shutil
 import uuid
 from pathlib import Path
 from urllib.parse import quote
+from urllib.request import Request, urlopen
 
 from fastapi import UploadFile
 
@@ -25,6 +26,15 @@ class LocalStorage:
         with target.open("wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
         return file.filename or safe_name, str(target)
+
+    def save_remote_file(self, url: str, suffix: str = "") -> tuple[str, str]:
+        safe_suffix = suffix if suffix.startswith(".") else f".{suffix}" if suffix else ""
+        safe_name = f"{uuid.uuid4()}{safe_suffix}"
+        target = self.uploads / safe_name
+        request = Request(url, headers={"User-Agent": "ClipSpark-AI/0.1"})
+        with urlopen(request, timeout=30) as response, target.open("wb") as buffer:
+            shutil.copyfileobj(response, buffer)
+        return safe_name, str(target)
 
     def public_url_for_path(self, path: str, base_url: str) -> str:
         relative = Path(path).resolve().relative_to(self.root)

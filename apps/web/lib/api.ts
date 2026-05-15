@@ -33,6 +33,61 @@ export type EditPlan = {
   created_at: string;
 };
 
+export type RenderJob = {
+  id: string;
+  project_id: string;
+  edit_plan_id: string;
+  status: string;
+  progress: number;
+  output_video_url: string | null;
+  output_cover_url: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AssetSource = {
+  id: string;
+  name: string;
+  types: string[];
+  license: string;
+  commercial_allowed: boolean | string;
+  attribution_required: boolean | string;
+  integration_priority: number;
+  url?: string;
+  notes?: string;
+};
+
+export type SourceSearchResult = {
+  source: string;
+  status: string;
+  items: Array<Record<string, any>>;
+  note?: string;
+  error?: string;
+};
+
+export type Feedback = {
+  id: string;
+  project_id: string;
+  edit_plan_id: string | null;
+  action: string;
+  style_variant: string | null;
+  visual_style: string | null;
+  effect_style: string | null;
+  bgm_style: string | null;
+  note: string | null;
+  created_at: string;
+};
+
+export type HealthConfig = {
+  status: string;
+  default_ai_provider: string;
+  providers: Record<string, boolean>;
+  asr: Record<string, boolean>;
+  asset_sources: Record<string, boolean>;
+  storage_driver: string;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -61,22 +116,84 @@ export function uploadAsset(projectId: string, file: File) {
   });
 }
 
+export function importSourceAsset(
+  projectId: string,
+  payload: {
+    download_url: string;
+    filename?: string;
+    source?: string;
+    source_url?: string;
+    license?: string;
+    author?: string;
+    asset_type?: string;
+  },
+) {
+  return request<Asset>(`/projects/${projectId}/assets/import-source`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function listProjects() {
   return request<Project[]>("/projects");
+}
+
+export function deleteProject(projectId: string) {
+  return request<{ status: string; project_id: string }>(`/projects/${projectId}`, {
+    method: "DELETE",
+  });
 }
 
 export function listAssets(projectId: string) {
   return request<Asset[]>(`/projects/${projectId}/assets`);
 }
 
+export function deleteAsset(projectId: string, assetId: string) {
+  return request<{ status: string; asset_id: string }>(`/projects/${projectId}/assets/${assetId}`, {
+    method: "DELETE",
+  });
+}
+
 export function listEditPlans(projectId: string) {
   return request<EditPlan[]>(`/projects/${projectId}/generate/plans`);
 }
 
-export function analyzeAsset(projectId: string, assetId: string) {
+export function listRenderJobs(projectId?: string, editPlanId?: string) {
+  const params = new URLSearchParams();
+  if (projectId) params.set("project_id", projectId);
+  if (editPlanId) params.set("edit_plan_id", editPlanId);
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request<RenderJob[]>(`/render-jobs${suffix}`);
+}
+
+export function getRenderJob(renderJobId: string) {
+  return request<RenderJob>(`/render-jobs/${renderJobId}`);
+}
+
+export function listAssetSources() {
+  return request<AssetSource[]>("/asset-sources");
+}
+
+export function getConfigStatus() {
+  return request<HealthConfig>("/health/config");
+}
+
+export function searchAssetSources(query: string, kind = "videos", source = "pexels") {
+  const params = new URLSearchParams({ q: query, source, kind });
+  return request<SourceSearchResult>(`/asset-sources/search?${params.toString()}`);
+}
+
+export function createFeedback(editPlanId: string, action: string, note?: string) {
+  return request<Feedback>(`/feedback/edit-plans/${editPlanId}`, {
+    method: "POST",
+    body: JSON.stringify({ action, note }),
+  });
+}
+
+export function analyzeAsset(projectId: string, assetId: string, aiProvider?: string) {
   return request<Record<string, any>>(`/projects/${projectId}/assets/${assetId}/analyze`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify({ ai_provider: aiProvider }),
   });
 }
 
@@ -98,6 +215,29 @@ export function generatePlans(input: {
       aspect_ratio: input.aspectRatio,
       version_count: input.versionCount,
       user_goal: input.userGoal,
+      creative_tone: input.creativeTone,
+      ai_provider: input.aiProvider,
+    }),
+  });
+}
+
+export function generateFromText(input: {
+  idea: string;
+  projectName: string;
+  targetPlatform: string;
+  aspectRatio: string;
+  versionCount: number;
+  creativeTone: string;
+  aiProvider?: string;
+}) {
+  return request<EditPlan[]>("/text-generate", {
+    method: "POST",
+    body: JSON.stringify({
+      idea: input.idea,
+      project_name: input.projectName,
+      target_platform: input.targetPlatform,
+      aspect_ratio: input.aspectRatio,
+      version_count: input.versionCount,
       creative_tone: input.creativeTone,
       ai_provider: input.aiProvider,
     }),
@@ -127,4 +267,15 @@ export function rerenderEditPlan(editPlanId: string) {
     method: "POST",
     body: JSON.stringify({}),
   });
+}
+
+export function rerenderEditPlanAsync(editPlanId: string) {
+  return request<{ job_id: string; status: string; progress: number }>(`/edit-plans/${editPlanId}/render-async`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function editPlanDownloadUrl(editPlanId: string) {
+  return `${API_BASE_URL}/edit-plans/${editPlanId}/download`;
 }

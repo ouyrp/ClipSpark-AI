@@ -14,11 +14,11 @@ def build_edit_plan_prompt(context: dict) -> str:
 6. clips 中 source_start/source_end 可以基于素材时长做合理估算，不能三个方案都取同一个时间段。
 7. 用户选择的效果基调：{context.get("creative_tone", "auto")}。
 8. 当前可用效果素材库：{json.dumps(context.get("effect_options", {}), ensure_ascii=False)}。
-9. visual_style 必须从素材库 visual_styles 中选择。
-10. effect_style 必须从素材库 effect_styles 中选择。
-11. bgm.style 必须从素材库 bgm_styles 中选择。
-12. 根据素材分析结果决定剪辑节奏、特效和字幕层，不要只套固定模板。
-13. 如果视觉分析提示喜庆、舞台、活动、婚礼、节日，可以优先使用 fireworks/sparkle 类效果。
+9. 本次必须生成 3 条明显不同的剪辑效果视频，严格参考 style_variants：{json.dumps(context.get("style_variants", []), ensure_ascii=False)}。
+10. 每个方案的 visual_style/effect_style/bgm.style 要优先使用对应 style_variants 中的值。
+11. 如果上传素材偏喜庆/活动/节日，三条应分别是喜庆烟花风、动漫热血风、季节雪景氛围风。
+12. 三个方案不仅标题不同，画面调色、叠加特效、字幕语气、BGM 情绪都必须不同。
+13. 根据素材分析结果决定剪辑节奏、特效和字幕层，不要只套固定模板。
 14. 使用 strategy_intelligence 里的行业策略、爆款样本、历史反馈和风格匹配结果优化剪辑。
 15. caption_lines 给 2 到 3 条适合叠加到视频里的短字幕。
 16. 如果素材缺少字幕，先按通用口播/产品介绍视频生成可执行剪辑策略。
@@ -53,7 +53,7 @@ def build_edit_plan_prompt(context: dict) -> str:
       "effect_style": "vignette_focus",
       "bgm": {{
         "style": "tech_pulse",
-        "volume": 0.22
+        "volume": 0.34
       }},
       "caption_lines": ["痛点放大", "AI 自动剪辑", "直接生成可发布版本"],
       "cover": {{

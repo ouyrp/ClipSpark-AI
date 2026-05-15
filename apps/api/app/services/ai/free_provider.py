@@ -78,8 +78,28 @@ class OpenAICompatibleProvider:
 
 def build_free_provider(provider_id: Optional[str] = None) -> OpenAICompatibleProvider:
     settings = get_settings()
-    selected = (provider_id or settings.ai_provider or "gemini").strip()
+    selected = (provider_id or settings.ai_provider or "doubao").strip()
 
+    if selected == "doubao":
+        if not settings.doubao_api_key:
+            raise ValueError("未配置豆包/火山方舟 API Key")
+        return OpenAICompatibleProvider(
+            provider_id="doubao",
+            api_key=settings.doubao_api_key,
+            base_url=settings.doubao_base_url,
+            text_model=settings.doubao_text_model,
+            vision_model=settings.doubao_vision_model,
+        )
+    if selected == "openai":
+        if not settings.openai_api_key:
+            raise ValueError("未配置 OpenAI API Key")
+        return OpenAICompatibleProvider(
+            provider_id="openai",
+            api_key=settings.openai_api_key,
+            base_url=settings.openai_base_url,
+            text_model=settings.openai_text_model,
+            vision_model=settings.openai_vision_model,
+        )
     if selected == "gemini":
         return OpenAICompatibleProvider(
             provider_id="gemini",

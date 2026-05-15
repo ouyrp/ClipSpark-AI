@@ -9,7 +9,18 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./clipspark.db"
     redis_url: str = "redis://localhost:6379/0"
 
-    ai_provider: str = "gemini"
+    ai_provider: str = "doubao"
+
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_text_model: str = "gpt-4o-mini"
+    openai_vision_model: str = "gpt-4o-mini"
+    openai_asr_model: str = "whisper-1"
+
+    doubao_api_key: str = ""
+    doubao_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
+    doubao_text_model: str = "doubao-seed-2-0-lite-260428"
+    doubao_vision_model: str = "doubao-seed-2-0-lite-260428"
 
     gemini_api_key: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -33,6 +44,8 @@ class Settings(BaseSettings):
     bailian_embedding_model: str = "text-embedding-v4"
     bailian_asr_model: str = "paraformer-v2"
     asr_public_base_url: str = ""
+    pexels_api_key: str = ""
+    freesound_api_key: str = ""
 
     storage_driver: str = "local"
     local_storage_root: str = "../../storage"

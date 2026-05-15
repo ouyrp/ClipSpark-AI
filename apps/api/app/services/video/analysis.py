@@ -6,6 +6,7 @@ import imageio_ffmpeg
 
 from app.core.config import get_settings
 from app.services.storage.local_storage import LocalStorage
+from app.services.video.asr import transcribe_audio
 
 
 def analyze_asset(
@@ -29,7 +30,7 @@ def analyze_asset(
             "scenes": [],
             "error": str(exc),
         }
-    asr = _asr_status(audio_path, public_base_url)
+    asr = transcribe_audio(audio_path, public_base_url)
     return {
         "audio": asr,
         "vision": vision,
@@ -91,27 +92,6 @@ def _extract_keyframes(source_path: str, storage: LocalStorage, duration_seconds
     return frames
 
 
-def _asr_status(audio_path: str, public_base_url: str) -> dict:
-    settings = get_settings()
-    if not audio_path:
-        return {"status": "no_audio", "text": "", "segments": []}
-    if not settings.asr_public_base_url:
-        return {
-            "status": "asr_pending_public_url",
-            "text": "",
-            "segments": [],
-            "note": "百炼 Paraformer 录音文件识别要求公网可访问的 HTTP/HTTPS 文件 URL；配置 ASR_PUBLIC_BASE_URL 或接入 OSS 后可启用。",
-        }
-    base_url = settings.asr_public_base_url or public_base_url
-    public_url = LocalStorage().public_url_for_path(audio_path, base_url)
-    return {
-        "status": "ready_for_paraformer",
-        "file_url": public_url,
-        "text": "",
-        "segments": [],
-    }
-
-
 def _build_summary(asr: dict, vision: dict) -> str:
     parts = []
     if vision.get("summary"):
@@ -126,7 +106,17 @@ def _build_summary(asr: dict, vision: dict) -> str:
 def _describe_ai_error(exc: Exception) -> str:
     settings = get_settings()
     error_text = str(exc).lower()
+    if settings.ai_provider == "doubao" and "api key format is incorrect" in error_text:
+        return "豆包/火山方舟 API Key 格式不正确，可能填的是 Key 名称而不是密钥"
     if "invalid_api_key" in error_text or "incorrect api key" in error_text or "401" in error_text:
+        if settings.ai_provider == "doubao":
+            return "豆包/火山方舟 API Key 认证失败"
+        if settings.ai_provider == "openai":
+            return "OpenAI API Key 认证失败"
+        if settings.ai_provider == "gemini":
+            return "Gemini API Key 认证失败"
+        if settings.ai_provider == "openrouter_free":
+            return "OpenRouter API Key 认证失败"
         if settings.dashscope_api_key.startswith("sk-sp-"):
             return "当前配置的是 Coding Plan 专属 sk-sp Key，不能和百炼通用 API Base URL 混用"
         return "百炼 API Key 认证失败"
@@ -134,8 +124,13 @@ def _describe_ai_error(exc: Exception) -> str:
         return "视觉模型名称或权限不可用"
     if "timeout" in error_text or "timed out" in error_text:
         return "视觉模型请求超时"
-    if not settings.gemini_api_key and settings.ai_provider == "gemini":
+    configured_provider = settings.ai_provider
+    if not settings.doubao_api_key and configured_provider == "doubao":
+        return "未配置豆包/火山方舟 API Key"
+    if not settings.openai_api_key and configured_provider == "openai":
+        return "未配置 OpenAI API Key"
+    if not settings.gemini_api_key and configured_provider == "gemini":
         return "未配置 Gemini API Key"
-    if not settings.openrouter_api_key and settings.ai_provider == "openrouter_free":
+    if not settings.openrouter_api_key and configured_provider == "openrouter_free":
         return "未配置 OpenRouter API Key"
     return "视觉模型暂时不可用"

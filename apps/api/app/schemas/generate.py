@@ -14,6 +14,16 @@ class GenerateRequest(BaseModel):
     ai_provider: Optional[str] = None
 
 
+class TextGenerateRequest(BaseModel):
+    idea: str
+    project_name: str = "文字生成短视频"
+    target_platform: str = "douyin"
+    aspect_ratio: str = "9:16"
+    version_count: int = 3
+    creative_tone: str = "auto"
+    ai_provider: Optional[str] = None
+
+
 class EditPlanRead(BaseModel):
     id: str
     project_id: str
