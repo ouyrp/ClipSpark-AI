@@ -1,4 +1,6 @@
 from pathlib import Path
+import json
+import subprocess
 
 from openai import OpenAI
 
@@ -11,8 +13,10 @@ def transcribe_audio(audio_path: str, public_base_url: str) -> dict:
         return {"status": "no_audio", "text": "", "segments": []}
 
     settings = get_settings()
+    audio_info = _audio_file_info(audio_path)
     if settings.openai_api_key:
         result = _transcribe_with_openai(audio_path)
+        result["audio_info"] = audio_info
         if result.get("status") == "succeeded":
             return result
 
@@ -23,6 +27,7 @@ def transcribe_audio(audio_path: str, public_base_url: str) -> dict:
             "file_url": public_url,
             "text": "",
             "segments": [],
+            "audio_info": audio_info,
             "note": "音频已准备好，可接入百炼 Paraformer 异步识别任务。",
         }
 
@@ -30,8 +35,45 @@ def transcribe_audio(audio_path: str, public_base_url: str) -> dict:
         "status": "asr_unconfigured",
         "text": "",
         "segments": [],
+        "audio_info": audio_info,
         "note": "未配置 OPENAI_API_KEY 或 ASR_PUBLIC_BASE_URL，暂不能执行真实 ASR。",
     }
+
+
+def _audio_file_info(audio_path: str) -> dict:
+    target = Path(audio_path)
+    if not target.exists():
+        return {"available": False}
+    info = {
+        "available": True,
+        "size_bytes": target.stat().st_size,
+        "filename": target.name,
+    }
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        str(target),
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=True)
+        data = json.loads(result.stdout)
+        audio_stream = next((stream for stream in data.get("streams", []) if stream.get("codec_type") == "audio"), {})
+        info.update(
+            {
+                "duration_seconds": float(data.get("format", {}).get("duration") or 0) or None,
+                "codec": audio_stream.get("codec_name"),
+                "sample_rate": audio_stream.get("sample_rate"),
+                "channels": audio_stream.get("channels"),
+            }
+        )
+    except Exception:
+        pass
+    return info
 
 
 def _transcribe_with_openai(audio_path: str) -> dict:

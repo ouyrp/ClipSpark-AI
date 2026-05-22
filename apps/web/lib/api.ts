@@ -62,6 +62,7 @@ export type SourceSearchResult = {
   source: string;
   status: string;
   items: Array<Record<string, any>>;
+  summary?: Record<string, any>;
   note?: string;
   error?: string;
 };
@@ -86,6 +87,37 @@ export type HealthConfig = {
   asr: Record<string, boolean>;
   asset_sources: Record<string, boolean>;
   storage_driver: string;
+};
+
+export type AiTestResult = {
+  status: string;
+  ok?: boolean;
+  message?: string;
+  ai_provider: string;
+  ai_model?: string;
+  error?: string;
+  note?: string;
+};
+
+export type VisionTestResult = {
+  status: string;
+  ai_provider: string;
+  ai_model?: string;
+  summary?: string;
+  recommended_tone?: string;
+  error?: string;
+  note?: string;
+};
+
+export type AsrTestResult = {
+  status: string;
+  provider?: string;
+  model?: string;
+  text?: string;
+  segments?: number;
+  audio_info?: Record<string, any>;
+  error?: string;
+  note?: string;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -134,6 +166,13 @@ export function importSourceAsset(
   });
 }
 
+export function importLocalMusic(projectId: string, payload: { local_path: string; filename?: string }) {
+  return request<Asset>(`/projects/${projectId}/assets/import-local-music`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function listProjects() {
   return request<Project[]>("/projects");
 }
@@ -174,8 +213,30 @@ export function listAssetSources() {
   return request<AssetSource[]>("/asset-sources");
 }
 
+export function listLocalMusic(query = "", usableOnly = false, limit = 24) {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  if (usableOnly) params.set("usable_only", "true");
+  params.set("limit", String(limit));
+  return request<SourceSearchResult>(`/asset-sources/local-music?${params.toString()}`);
+}
+
 export function getConfigStatus() {
   return request<HealthConfig>("/health/config");
+}
+
+export function testAiProvider(provider?: string) {
+  const suffix = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+  return request<AiTestResult>(`/health/ai-test${suffix}`);
+}
+
+export function testVisionProvider(provider?: string) {
+  const suffix = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+  return request<VisionTestResult>(`/health/vision-test${suffix}`);
+}
+
+export function testAsrProvider() {
+  return request<AsrTestResult>("/health/asr-test");
 }
 
 export function searchAssetSources(query: string, kind = "videos", source = "pexels") {

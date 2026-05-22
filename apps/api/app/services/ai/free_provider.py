@@ -20,7 +20,7 @@ class OpenAICompatibleProvider:
         self.provider_id = provider_id
         self.text_model = text_model
         self.vision_model = vision_model or text_model
-        self.client = OpenAI(api_key=api_key or "not-needed", base_url=base_url)
+        self.client = OpenAI(api_key=api_key or "not-needed", base_url=base_url, timeout=20)
 
     def generate_edit_plans(self, context: dict) -> list[dict]:
         content = self._chat_json(
@@ -40,6 +40,22 @@ class OpenAICompatibleProvider:
                 plan["ai_model"] = self.text_model
         return plans
 
+    def test_connection(self) -> dict:
+        content = self._chat_json(
+            model=self.text_model,
+            messages=[
+                {"role": "system", "content": "只输出严格 JSON。"},
+                {"role": "user", "content": "输出 {\"ok\":true,\"message\":\"pong\"}，不要添加其他内容。"},
+            ],
+        )
+        data = parse_json_object(content)
+        return {
+            "ok": bool(data.get("ok")),
+            "message": str(data.get("message") or content)[:120],
+            "ai_provider": self.provider_id,
+            "ai_model": self.text_model,
+        }
+
     def analyze_frames(self, frame_paths: list[str]) -> dict:
         content = [
             {
@@ -54,11 +70,17 @@ class OpenAICompatibleProvider:
         ]
         for frame_path in frame_paths[:4]:
             content.append({"type": "image_url", "image_url": {"url": image_to_data_url(frame_path)}})
-        response = self.client.chat.completions.create(
-            model=self.vision_model,
-            messages=[{"role": "user", "content": content}],
-            response_format={"type": "json_object"},
-        )
+        try:
+            response = self.client.chat.completions.create(
+                model=self.vision_model,
+                messages=[{"role": "user", "content": content}],
+                response_format={"type": "json_object"},
+            )
+        except Exception:
+            response = self.client.chat.completions.create(
+                model=self.vision_model,
+                messages=[{"role": "user", "content": content}],
+            )
         result = parse_json_object(response.choices[0].message.content or "{}")
         result["ai_provider"] = self.provider_id
         result["ai_model"] = self.vision_model
@@ -101,6 +123,8 @@ def build_free_provider(provider_id: Optional[str] = None) -> OpenAICompatiblePr
             vision_model=settings.openai_vision_model,
         )
     if selected == "gemini":
+        if not settings.gemini_api_key:
+            raise ValueError("未配置 Gemini API Key")
         return OpenAICompatibleProvider(
             provider_id="gemini",
             api_key=settings.gemini_api_key,
@@ -109,6 +133,8 @@ def build_free_provider(provider_id: Optional[str] = None) -> OpenAICompatiblePr
             vision_model=settings.gemini_vision_model,
         )
     if selected == "openrouter_free":
+        if not settings.openrouter_api_key:
+            raise ValueError("未配置 OpenRouter API Key")
         return OpenAICompatibleProvider(
             provider_id="openrouter_free",
             api_key=settings.openrouter_api_key,

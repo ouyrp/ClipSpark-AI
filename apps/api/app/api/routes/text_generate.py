@@ -78,16 +78,42 @@ def generate_from_text(payload: TextGenerateRequest, request: Request, db: Sessi
     context["style_variants"] = style_variants
     context["strategy_intelligence"] = build_intelligence_context(context, db)
 
+    ai_trace = {
+        "mode": "model",
+        "provider": payload.ai_provider or "default",
+        "model": None,
+        "status": "succeeded",
+        "error": None,
+    }
     try:
-        plans = build_free_provider(payload.ai_provider).generate_edit_plans(context)
+        provider = build_free_provider(payload.ai_provider)
+        ai_trace["provider"] = provider.provider_id if hasattr(provider, "provider_id") else provider.__class__.__name__
+        ai_trace["model"] = getattr(provider, "text_model", getattr(provider, "model", None))
+        plans = provider.generate_edit_plans(context)
     except Exception as exc:
+        ai_trace = {
+            "mode": "fallback",
+            "provider": payload.ai_provider or "default",
+            "model": None,
+            "status": "failed",
+            "error": str(exc),
+        }
         plans = fallback_edit_plans({**context, "ai_error": str(exc)})
     if len(plans) < payload.version_count:
         fallback_plans = fallback_edit_plans({**context, "ai_error": "AI 返回方案数量不足，已自动补齐。"})
+        for item in fallback_plans:
+            item["ai_trace"] = {
+                "mode": "fallback",
+                "provider": ai_trace["provider"],
+                "model": ai_trace["model"],
+                "status": "partial_fallback",
+                "error": "AI 返回方案数量不足，已自动补齐。",
+            }
         plans = plans + fallback_plans[len(plans) : payload.version_count]
 
     edit_plans: list[EditPlan] = []
     for index, plan in enumerate(plans[: payload.version_count]):
+        plan.setdefault("ai_trace", ai_trace)
         _prepare_plan_variant(plan, index, asset.duration_seconds, creative_tone, asset_analysis, style_variants)
         _prepare_text_plan(plan, idea, index)
         job = RenderJob(project_id=project.id, edit_plan_id="", status="running", progress=10)

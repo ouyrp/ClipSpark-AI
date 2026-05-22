@@ -15,6 +15,7 @@ class BailianProvider:
         self.client = OpenAI(
             api_key=settings.dashscope_api_key,
             base_url=settings.bailian_base_url,
+            timeout=20,
         )
 
     def generate_edit_plans(self, context: dict) -> list[dict]:
@@ -32,6 +33,23 @@ class BailianProvider:
         if not isinstance(plans, list):
             raise ValueError("百炼返回的 plans 不是数组")
         return plans
+
+    def test_connection(self) -> dict:
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": "只输出严格 JSON。"},
+                {"role": "user", "content": "输出 {\"ok\":true,\"message\":\"pong\"}，不要添加其他内容。"},
+            ],
+            response_format={"type": "json_object"},
+        )
+        data = parse_json_object(response.choices[0].message.content or "{}")
+        return {
+            "ok": bool(data.get("ok")),
+            "message": str(data.get("message") or "")[:120],
+            "ai_provider": "bailian",
+            "ai_model": self.model,
+        }
 
     def analyze_frames(self, frame_paths: list[str]) -> dict:
         content = [

@@ -81,6 +81,7 @@ def rerender_edit_plan(edit_plan_id: str, request: Request, db: Session = Depend
                 edit_plan.aspect_ratio,
                 _broll_paths_from_plan(plan, db),
                 _audio_paths_from_plan(plan, db),
+                _image_paths_from_plan(plan, db),
             )
         cover_path = storage.new_cover_path()
         job.progress = 80
@@ -176,6 +177,7 @@ def _run_render_job(edit_plan_id: str, job_id: str, base_url: str) -> None:
                     edit_plan.aspect_ratio,
                     _broll_paths_from_plan(plan, db),
                     _audio_paths_from_plan(plan, db),
+                    _image_paths_from_plan(plan, db),
                 )
             job.progress = 75
             db.commit()
@@ -231,6 +233,17 @@ def _broll_paths_from_plan(plan: dict, db: Session) -> list[str]:
 def _audio_paths_from_plan(plan: dict, db: Session) -> list[str]:
     sfx = plan.get("sfx_asset") if isinstance(plan.get("sfx_asset"), dict) else {}
     asset_id = str(sfx.get("id") or "")
+    if not asset_id:
+        return []
+    asset = db.get(Asset, asset_id)
+    if not asset or not asset.original_url:
+        return []
+    return [asset.original_url]
+
+
+def _image_paths_from_plan(plan: dict, db: Session) -> list[str]:
+    image = plan.get("image_asset") if isinstance(plan.get("image_asset"), dict) else {}
+    asset_id = str(image.get("id") or "")
     if not asset_id:
         return []
     asset = db.get(Asset, asset_id)

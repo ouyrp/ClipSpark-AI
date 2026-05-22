@@ -16,6 +16,7 @@ def render_preview_clip(
     aspect_ratio: str,
     supplemental_paths: Optional[list[str]] = None,
     audio_paths: Optional[list[str]] = None,
+    image_paths: Optional[list[str]] = None,
 ) -> None:
     variant = int(plan.get("variant_index") or 0) % 3
     clip = _first_clip(plan)
@@ -53,17 +54,20 @@ def render_preview_clip(
             _drawtext(hook, 48, 142, 38),
             "drawbox=x=0:y=ih-180:w=iw:h=180:color=black@0.28:t=fill",
             _drawtext(caption, 48, "h-118", 34),
+            *_lyric_draw_filters(plan),
         ]
     )
 
     broll_path = supplemental_paths[0] if supplemental_paths else ""
     audio_path = audio_paths[0] if audio_paths else ""
+    image_path = image_paths[0] if image_paths else ""
     if broll_path:
         _render_preview_with_broll(
             ffmpeg,
             source_path,
             broll_path,
             audio_path,
+            image_path,
             output_path,
             video_filter,
             duration,
@@ -99,16 +103,26 @@ def render_preview_clip(
         "-i",
         f"sine=frequency={style['sparkle']}:sample_rate=44100",
     ]
+    image_input_index: Optional[int] = None
+    if image_path:
+        image_input_index = 4
+        command.extend(["-loop", "1", "-t", str(duration), "-i", image_path])
     filter_complex = (
-        f"[0:v]{video_filter}[v];"
+        f"[0:v]{video_filter}[base];"
         f"[1:a]volume={bass_volume:.3f},tremolo=f={style['pulse']}:d=0.58[a1];"
         f"[2:a]volume={lead_volume:.3f},tremolo=f={style['pulse'] + 2}:d=0.62,aecho=0.8:0.65:80:0.25[a2];"
         f"[3:a]volume={sparkle_volume:.3f},tremolo=f={style['pulse'] * 2}:d=0.75,aecho=0.8:0.55:45:0.20[a3];"
     )
+    if image_input_index is not None:
+        filter_complex += _image_overlay_filter(image_input_index, width, "base", "v")
+        next_input_index = 5
+    else:
+        filter_complex += "[base]null[v];"
+        next_input_index = 4
     if audio_path:
         command.extend(["-stream_loop", "-1", "-i", audio_path])
         filter_complex += (
-            f"[4:a]atrim=start=0:duration={duration},asetpts=PTS-STARTPTS,"
+            f"[{next_input_index}:a]atrim=start=0:duration={duration},asetpts=PTS-STARTPTS,"
             "volume=0.20,afade=t=in:st=0:d=0.25,"
             f"afade=t=out:st={fade_out_start}:d=0.4[a4];"
             "[a1][a2][a3][a4]amix=inputs=4:duration=shortest:dropout_transition=0,"
@@ -150,6 +164,7 @@ def _render_preview_with_broll(
     source_path: str,
     broll_path: str,
     audio_path: str,
+    image_path: str,
     output_path: str,
     base_video_filter: str,
     duration: float,
@@ -197,15 +212,22 @@ def _render_preview_with_broll(
         f"scale={overlay_w}:-1:force_original_aspect_ratio=decrease,"
         "format=rgba,colorchannelmixer=aa=0.86,"
         "drawbox=x=0:y=0:w=iw:h=ih:color=white@0.42:t=3[ov];"
-        f"[base][ov]overlay=x=W-w-52:y=H-h-238:enable='between(t\\,4\\,{max(duration - 3, 5):.2f})'[v];"
+        f"[base][ov]overlay=x=W-w-52:y=H-h-238:enable='between(t\\,4\\,{max(duration - 3, 5):.2f})'[withbroll];"
         f"[2:a]volume={bass_volume:.3f},tremolo=f={style['pulse']}:d=0.58[a1];"
         f"[3:a]volume={lead_volume:.3f},tremolo=f={style['pulse'] + 2}:d=0.62,aecho=0.8:0.65:80:0.25[a2];"
         f"[4:a]volume={sparkle_volume:.3f},tremolo=f={style['pulse'] * 2}:d=0.75,aecho=0.8:0.55:45:0.20[a3];"
     )
+    if image_path:
+        command.extend(["-loop", "1", "-t", str(duration), "-i", image_path])
+        filter_complex += _image_overlay_filter(5, width, "withbroll", "v")
+        next_input_index = 6
+    else:
+        filter_complex += "[withbroll]null[v];"
+        next_input_index = 5
     if audio_path:
         command.extend(["-stream_loop", "-1", "-i", audio_path])
         filter_complex += (
-            f"[5:a]atrim=start=0:duration={duration},asetpts=PTS-STARTPTS,"
+            f"[{next_input_index}:a]atrim=start=0:duration={duration},asetpts=PTS-STARTPTS,"
             "volume=0.20,afade=t=in:st=0:d=0.25,"
             f"afade=t=out:st={fade_out_start}:d=0.4[a4];"
             "[a1][a2][a3][a4]amix=inputs=4:duration=shortest:dropout_transition=0,"
@@ -240,6 +262,16 @@ def _render_preview_with_broll(
         output_path,
     ])
     _run(command)
+
+
+def _image_overlay_filter(input_index: int, width: int, base_label: str, output_label: str) -> str:
+    sticker_w = max(220, int(width * 0.22))
+    return (
+        f"[{input_index}:v]scale={sticker_w}:-1:force_original_aspect_ratio=decrease,"
+        "format=rgba,colorchannelmixer=aa=0.82,"
+        "drawbox=x=0:y=0:w=iw:h=ih:color=white@0.38:t=3[sticker];"
+        f"[{base_label}][sticker]overlay=x=W-w-46:y=324:enable='between(t\\,1.2\\,999)'[{output_label}];"
+    )
 
 
 def render_text_video(output_path: str, plan: dict, aspect_ratio: str) -> None:
@@ -728,10 +760,11 @@ def _caption_text(plan: dict, style: dict) -> str:
     return f"{style['label']} · AI 已动态选择调色、特效、背景音乐"
 
 
-def _drawtext(text: str, x: object, y: object, size: int, color: str = "white") -> str:
+def _drawtext(text: str, x: object, y: object, size: int, color: str = "white", enable: Optional[str] = None) -> str:
     safe_text = _escape_drawtext(text[:42])
     font = _escape_drawtext_path(FONT_FILE if Path(FONT_FILE).exists() else "")
     font_part = f"fontfile='{font}':" if font else ""
+    enable_part = f":enable='{enable}'" if enable else ""
     return (
         "drawtext="
         f"{font_part}"
@@ -744,7 +777,29 @@ def _drawtext(text: str, x: object, y: object, size: int, color: str = "white") 
         "box=1:"
         "boxcolor=black@0.22:"
         "boxborderw=14"
+        f"{enable_part}"
     )
+
+
+def _lyric_draw_filters(plan: dict) -> list[str]:
+    bgm = plan.get("bgm") if isinstance(plan.get("bgm"), dict) else {}
+    segments = bgm.get("lyric_segments") if isinstance(bgm.get("lyric_segments"), list) else []
+    if not segments:
+        return []
+    filters = [
+        "drawbox=x=54:y=ih-318:w=iw-108:h=74:color=0x0f172a@0.36:t=fill:"
+        "enable='between(t\\,2.0\\,18.5)'"
+    ]
+    for index, segment in enumerate(segments[:5]):
+        if not isinstance(segment, dict):
+            continue
+        text = str(segment.get("text") or "").strip()
+        if not text:
+            continue
+        start = 2.2 + index * 3.2
+        end = start + 3.0
+        filters.append(_drawtext(text, "(w-text_w)/2", "h-304", 34, "white", f"between(t\\,{start:.2f}\\,{end:.2f})"))
+    return filters
 
 
 def _escape_drawtext(value: str) -> str:

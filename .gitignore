@@ -8,6 +8,7 @@ dist/
 build/
 __pycache__/
 *.pyc
+*.tsbuildinfo
 .pytest_cache/
 .venv/
 venv/
@@ -15,10 +16,12 @@ venv/
 *.sqlite
 *.sqlite3
 storage/uploads/*
+storage/videos/*
 storage/processed/*
 storage/renders/*
 storage/covers/*
 !storage/uploads/.gitkeep
+!storage/videos/.gitkeep
 !storage/processed/.gitkeep
 !storage/renders/.gitkeep
 !storage/covers/.gitkeep

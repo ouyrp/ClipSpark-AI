@@ -60,6 +60,7 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
     context["strategy_intelligence"] = build_intelligence_context(context, db)
     supplemental_assets = _supplemental_video_assets(project_id, asset.id, db)
     audio_assets = _supplemental_audio_assets(project_id, db)
+    image_assets = _supplemental_image_assets(project_id, db)
     context["supplemental_assets"] = [
         {
             "id": item.id,
@@ -80,27 +81,63 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
         }
         for item in audio_assets
     ]
+    context["image_assets"] = [
+        {
+            "id": item.id,
+            "filename": item.filename,
+            "source": (item.asset_metadata or {}).get("source") if isinstance(item.asset_metadata, dict) else None,
+            "license": (item.asset_metadata or {}).get("license") if isinstance(item.asset_metadata, dict) else None,
+        }
+        for item in image_assets
+    ]
 
+    ai_trace = {
+        "mode": "model",
+        "provider": payload.ai_provider or "default",
+        "model": None,
+        "status": "succeeded",
+        "error": None,
+    }
     try:
-        plans = build_free_provider(payload.ai_provider).generate_edit_plans(context)
+        provider = build_free_provider(payload.ai_provider)
+        ai_trace["provider"] = provider.provider_id if hasattr(provider, "provider_id") else provider.__class__.__name__
+        ai_trace["model"] = getattr(provider, "text_model", getattr(provider, "model", None))
+        plans = provider.generate_edit_plans(context)
     except Exception as exc:
+        ai_trace = {
+            "mode": "fallback",
+            "provider": payload.ai_provider or "default",
+            "model": None,
+            "status": "failed",
+            "error": str(exc),
+        }
         plans = fallback_edit_plans({**context, "ai_error": str(exc)})
     if len(plans) < payload.version_count:
         fallback_plans = fallback_edit_plans({**context, "ai_error": "AI 返回方案数量不足，已自动补齐。"})
+        for item in fallback_plans:
+            item["ai_trace"] = {
+                "mode": "fallback",
+                "provider": ai_trace["provider"],
+                "model": ai_trace["model"],
+                "status": "partial_fallback",
+                "error": "AI 返回方案数量不足，已自动补齐。",
+            }
         plans = plans + fallback_plans[len(plans) : payload.version_count]
 
     storage = LocalStorage()
     preview_url = storage.public_url_for_path(asset.original_url, str(request.base_url))
     edit_plans: list[EditPlan] = []
     for index, plan in enumerate(plans[: payload.version_count]):
+        plan.setdefault("ai_trace", ai_trace)
         _prepare_plan_variant(plan, index, asset.duration_seconds, creative_tone, context["asset_analysis"], style_variants)
         broll_paths = _assign_broll(plan, supplemental_assets, index, str(request.base_url))
         audio_paths = _assign_audio_bed(plan, audio_assets, index, str(request.base_url))
+        image_paths = _assign_image_overlay(plan, image_assets, index, str(request.base_url))
         job = RenderJob(project_id=project_id, edit_plan_id="", status="running", progress=10)
         try:
             render_path = storage.new_render_path()
             job.progress = 35
-            render_preview_clip(asset.original_url, render_path, plan, payload.aspect_ratio, broll_paths, audio_paths)
+            render_preview_clip(asset.original_url, render_path, plan, payload.aspect_ratio, broll_paths, audio_paths, image_paths)
             cover_path = storage.new_cover_path()
             job.progress = 80
             render_cover_image(render_path, cover_path, plan, payload.aspect_ratio)
@@ -121,6 +158,8 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
                 plan["render_features"].append("broll_overlay")
             if audio_paths:
                 plan["render_features"].append("external_audio_mix")
+            if image_paths:
+                plan["render_features"].append("image_overlay")
             job.status = "succeeded"
             job.progress = 100
             job.output_video_url = plan["preview_url"]
@@ -177,6 +216,15 @@ def _supplemental_audio_assets(project_id: str, db: Session) -> list[Asset]:
     ][:3]
 
 
+def _supplemental_image_assets(project_id: str, db: Session) -> list[Asset]:
+    assets = db.scalars(select(Asset).where(Asset.project_id == project_id).order_by(Asset.created_at.desc())).all()
+    return [
+        item
+        for item in assets
+        if item.type in {"image", "source_image"} and item.original_url
+    ][:3]
+
+
 def _assign_broll(plan: dict, supplemental_assets: list[Asset], index: int, base_url: str) -> list[str]:
     if not supplemental_assets:
         return []
@@ -193,11 +241,11 @@ def _assign_broll(plan: dict, supplemental_assets: list[Asset], index: int, base
     return [asset.original_url]
 
 
-def _assign_audio_bed(plan: dict, audio_assets: list[Asset], index: int, base_url: str) -> list[str]:
-    if not audio_assets:
+def _assign_image_overlay(plan: dict, image_assets: list[Asset], index: int, base_url: str) -> list[str]:
+    if not image_assets:
         return []
-    asset = audio_assets[index % len(audio_assets)]
-    plan["sfx_asset"] = {
+    asset = image_assets[index % len(image_assets)]
+    plan["image_asset"] = {
         "id": asset.id,
         "filename": asset.filename,
         "type": asset.type,
@@ -205,11 +253,137 @@ def _assign_audio_bed(plan: dict, audio_assets: list[Asset], index: int, base_ur
         "license": (asset.asset_metadata or {}).get("license") if isinstance(asset.asset_metadata, dict) else None,
         "preview_url": LocalStorage().public_url_for_path(asset.original_url, base_url),
     }
+    plan["strategy_note"] = f"{plan.get('strategy_note', 'AI 已生成剪辑策略。')} 已叠加图片贴片，适合 Logo、产品图或氛围装饰。"
+    return [asset.original_url]
+
+
+def _assign_audio_bed(plan: dict, audio_assets: list[Asset], index: int, base_url: str) -> list[str]:
+    if not audio_assets:
+        return []
+    asset, match_reason = _choose_audio_asset(plan, audio_assets, index)
+    plan["sfx_asset"] = {
+        "id": asset.id,
+        "filename": asset.filename,
+        "type": asset.type,
+        "source": (asset.asset_metadata or {}).get("source") if isinstance(asset.asset_metadata, dict) else None,
+        "license": (asset.asset_metadata or {}).get("license") if isinstance(asset.asset_metadata, dict) else None,
+        "preview_url": LocalStorage().public_url_for_path(asset.original_url, base_url),
+        "match_reason": match_reason,
+    }
     bgm = plan.get("bgm") if isinstance(plan.get("bgm"), dict) else {}
     bgm["external_audio"] = asset.filename
+    bgm["external_audio_match_reason"] = match_reason
+    lyric_segments = _lyric_segments_for_asset(asset)
+    if lyric_segments:
+        bgm["lyric_segments"] = lyric_segments[:6]
     plan["bgm"] = bgm
+    if lyric_segments and not plan.get("music_lyric_lines"):
+        plan["music_lyric_lines"] = [segment["text"] for segment in lyric_segments[:3]]
     plan["strategy_note"] = f"{plan.get('strategy_note', 'AI 已生成剪辑策略。')} 已混入素材库音效/BGM，原视频背景音保持静音。"
     return [asset.original_url]
+
+
+def _choose_audio_asset(plan: dict, audio_assets: list[Asset], index: int) -> tuple[Asset, str]:
+    bgm = plan.get("bgm") if isinstance(plan.get("bgm"), dict) else {}
+    style_text = " ".join(
+        [
+            str(plan.get("visual_style") or ""),
+            str(plan.get("effect_style") or ""),
+            str(bgm.get("style") or ""),
+            str(plan.get("title") or ""),
+            str(plan.get("hook") or ""),
+        ]
+    ).lower()
+    keyword_groups = _audio_keywords_for_style(style_text)
+    scored: list[tuple[int, int, Asset, str]] = []
+    for order, asset in enumerate(audio_assets):
+        metadata = asset.asset_metadata if isinstance(asset.asset_metadata, dict) else {}
+        haystack = " ".join(
+            [
+                asset.filename or "",
+                str(metadata.get("local_path") or ""),
+                str(metadata.get("source") or ""),
+            ]
+        ).lower()
+        score = 0
+        matched: list[str] = []
+        for weight, keywords in keyword_groups:
+            hits = [keyword for keyword in keywords if keyword in haystack]
+            if hits:
+                score += weight * len(hits)
+                matched.extend(hits[:2])
+        has_lrc = bool(metadata.get("lyrics_path"))
+        if has_lrc:
+            score += 1
+        scored.append((score, -order, asset, " / ".join(dict.fromkeys(matched)) if matched else ("含歌词" if has_lrc else "按顺序匹配")))
+    best = max(scored, key=lambda item: (item[0], item[1]))
+    return best[2], best[3]
+
+
+def _audio_keywords_for_style(style_text: str) -> list[tuple[int, list[str]]]:
+    if any(token in style_text for token in ["hot_blood", "pixel", "anime", "热血", "动漫"]):
+        return [
+            (5, ["热血", "燃", "摇滚", "rock", "黑豹", "新裤子", "trap", "劲歌", "无地自容"]),
+            (2, ["快", "节奏", "live", "高能", "电音"]),
+        ]
+    if any(token in style_text for token in ["sad_piano", "snow", "winter", "伤感", "雪", "季节"]):
+        return [
+            (5, ["钢琴", "伤", "悲", "雪", "雨", "安静", "piano", "silence", "hurt"]),
+            (2, ["陈奕迅", "回忆", "孤独", "慢", "温柔"]),
+        ]
+    if any(token in style_text for token in ["festival", "fireworks", "喜庆", "烟花", "热闹"]):
+        return [
+            (5, ["快乐", "喜", "烟花", "节日", "庆", "劲歌", "卡农"]),
+            (2, ["快", "热闹", "live", "高能", "party"]),
+        ]
+    if any(token in style_text for token in ["cinematic", "电影"]):
+        return [
+            (5, ["电影", "sound", "silence", "blue", "pretty", "gold"]),
+            (2, ["慢", "氛围", "温柔", "story"]),
+        ]
+    return [
+        (3, ["快乐", "节奏", "快", "温柔", "piano"]),
+        (1, ["mp3", "m4a", "wav"]),
+    ]
+
+
+def _lyric_segments_for_asset(asset: Asset) -> list[dict]:
+    metadata = asset.asset_metadata if isinstance(asset.asset_metadata, dict) else {}
+    lyrics_path = metadata.get("lyrics_path")
+    if not lyrics_path:
+        return []
+    try:
+        text = open(str(lyrics_path), "r", encoding="utf-8").read()
+    except OSError:
+        return []
+    return _parse_lrc_segments(text)
+
+
+def _parse_lrc_segments(text: str) -> list[dict]:
+    segments = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("{"):
+            continue
+        if not line.startswith("[") or "]" not in line:
+            continue
+        time_text, lyric = line[1:].split("]", 1)
+        lyric = lyric.strip()
+        if not lyric:
+            continue
+        seconds = _lrc_time_to_seconds(time_text)
+        if seconds is None:
+            continue
+        segments.append({"time": seconds, "text": lyric[:24]})
+    return segments
+
+
+def _lrc_time_to_seconds(value: str) -> Optional[float]:
+    try:
+        minute_text, second_text = value.split(":", 1)
+        return int(minute_text) * 60 + float(second_text)
+    except (ValueError, TypeError):
+        return None
 
 
 def _prepare_plan_variant(

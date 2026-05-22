@@ -32,19 +32,25 @@ class ImportSourceAssetRequest(BaseModel):
     asset_type: str = "video"
 
 
+class ImportLocalMusicRequest(BaseModel):
+    local_path: str
+    filename: Optional[str] = None
+
+
 @router.post("", response_model=AssetRead)
 def upload_asset(project_id: str, file: UploadFile = File(...), db: Session = Depends(get_db)) -> Asset:
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if not file.content_type or not file.content_type.startswith("video/"):
-        raise HTTPException(status_code=400, detail="Only video uploads are supported in MVP")
+    asset_type = _asset_type_from_content_type(file.content_type or "")
+    if asset_type not in {"video", "audio", "image"}:
+        raise HTTPException(status_code=400, detail="Only video, audio and image uploads are supported")
 
     original_filename, saved_path = LocalStorage().save_upload(file)
-    metadata = probe_video(saved_path)
+    metadata = probe_video(saved_path) if asset_type in {"video", "audio"} else {}
     asset = Asset(
         project_id=project_id,
-        type="video",
+        type=asset_type,
         filename=original_filename,
         original_url=saved_path,
         duration_seconds=metadata.get("duration_seconds"),
@@ -100,12 +106,62 @@ def import_source_asset(project_id: str, payload: ImportSourceAssetRequest, db: 
     return asset
 
 
+@router.post("/import-local-music", response_model=AssetRead)
+def import_local_music(project_id: str, payload: ImportLocalMusicRequest, db: Session = Depends(get_db)) -> Asset:
+    project = db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    root = (LocalStorage().root / "videos").resolve()
+    target = (root / payload.local_path).resolve()
+    if root not in target.parents or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=400, detail="Invalid local music path")
+    if target.suffix.lower() not in {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg"}:
+        raise HTTPException(status_code=400, detail="Only plain audio files can be imported. NCM must be legally converted first.")
+
+    metadata = probe_video(str(target))
+    lyric_path = target.with_suffix(".lrc")
+    asset = Asset(
+        project_id=project_id,
+        type="source_audio",
+        filename=payload.filename or target.name,
+        original_url=str(target),
+        duration_seconds=metadata.get("duration_seconds"),
+        width=None,
+        height=None,
+        fps=None,
+        asset_metadata={
+            "source": "local_music",
+            "source_url": "",
+            "license": "Local file",
+            "author": None,
+            "lyrics_path": str(lyric_path) if lyric_path.exists() else None,
+            "probe": metadata.get("metadata"),
+        },
+    )
+    project.status = "uploaded"
+    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+    return asset
+
+
 def _suffix_for_asset_type(asset_type: str) -> str:
     if asset_type == "audio":
         return ".mp3"
     if asset_type == "image":
         return ".jpg"
     return ".mp4"
+
+
+def _asset_type_from_content_type(content_type: str) -> str:
+    if content_type.startswith("video/"):
+        return "video"
+    if content_type.startswith("audio/"):
+        return "audio"
+    if content_type.startswith("image/"):
+        return "image"
+    return "file"
 
 
 @router.get("", response_model=list[AssetRead])
