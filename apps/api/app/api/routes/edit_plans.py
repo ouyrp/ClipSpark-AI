@@ -6,6 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.api.routes.generate import _attach_platform_exports
 from app.db.session import get_db
 from app.db.session import SessionLocal
 from app.models.asset import Asset
@@ -30,10 +31,19 @@ def update_edit_plan(edit_plan_id: str, payload: EditPlanUpdate, db: Session = D
         cover = plan.get("cover") if isinstance(plan.get("cover"), dict) else {}
         cover["title"] = payload.title
         plan["cover"] = cover
+    if payload.cover_title is not None:
+        cover = plan.get("cover") if isinstance(plan.get("cover"), dict) else {}
+        cover["title"] = payload.cover_title
+        plan["cover"] = cover
     if payload.hook is not None:
         plan["hook"] = payload.hook
     if payload.caption_lines is not None:
         plan["caption_lines"] = [line for line in payload.caption_lines if line.strip()]
+    if payload.caption_segments is not None:
+        caption_segments = _sanitize_caption_segments(payload.caption_segments)
+        plan["caption_segments"] = caption_segments
+        if caption_segments:
+            plan["caption_lines"] = [segment["text"] for segment in caption_segments[:6]]
     if payload.visual_style is not None:
         plan["visual_style"] = payload.visual_style
     if payload.effect_style is not None:
@@ -46,6 +56,9 @@ def update_edit_plan(edit_plan_id: str, payload: EditPlanUpdate, db: Session = D
         bgm = plan.get("bgm") if isinstance(plan.get("bgm"), dict) else {}
         bgm["volume"] = max(0, min(payload.bgm_volume, 1))
         plan["bgm"] = bgm
+    if payload.bgm_asset_id is not None:
+        _assign_bgm_asset(plan, edit_plan.project_id, payload.bgm_asset_id, db)
+    _attach_platform_exports(plan, edit_plan.target_platform)
 
     edit_plan.plan = plan
     edit_plan.status = "edited"
@@ -120,6 +133,47 @@ def download_edit_plan_video(edit_plan_id: str, db: Session = Depends(get_db)) -
         raise HTTPException(status_code=404, detail="Rendered video not found")
     filename = f"{str(plan.get('title') or 'clipspark-video')[:40]}.mp4"
     return FileResponse(path, media_type="video/mp4", filename=filename)
+
+
+@router.get("/{edit_plan_id}/cover-download")
+def download_edit_plan_cover(edit_plan_id: str, db: Session = Depends(get_db)) -> FileResponse:
+    edit_plan = db.get(EditPlan, edit_plan_id)
+    if not edit_plan:
+        raise HTTPException(status_code=404, detail="Edit plan not found")
+    plan = edit_plan.plan if isinstance(edit_plan.plan, dict) else {}
+    path = _local_path_from_media_url(str(plan.get("cover_url") or ""))
+    if not path or not path.exists():
+        raise HTTPException(status_code=404, detail="Cover image not found")
+    filename = f"{str(plan.get('title') or 'clipspark-cover')[:40]}.jpg"
+    return FileResponse(path, media_type="image/jpeg", filename=filename)
+
+
+@router.post("/{edit_plan_id}/cover-render", response_model=EditPlanRead)
+def rerender_edit_plan_cover(edit_plan_id: str, request: Request, db: Session = Depends(get_db)) -> EditPlan:
+    edit_plan = db.get(EditPlan, edit_plan_id)
+    if not edit_plan:
+        raise HTTPException(status_code=404, detail="Edit plan not found")
+    plan = dict(edit_plan.plan)
+    preview_path = _local_path_from_media_url(str(plan.get("preview_url") or ""))
+    if not preview_path or not preview_path.exists():
+        asset = db.get(Asset, edit_plan.asset_id)
+        if not asset or not asset.original_url:
+            raise HTTPException(status_code=404, detail="Preview video not found")
+        preview_path = Path(asset.original_url)
+    storage = LocalStorage()
+    cover_path = storage.new_cover_path()
+    try:
+        render_cover_image(str(preview_path), cover_path, plan, edit_plan.aspect_ratio)
+        plan["cover_url"] = storage.public_url_for_path(cover_path, str(request.base_url))
+        plan.pop("render_error", None)
+        edit_plan.status = "planned"
+    except Exception as exc:
+        plan["render_error"] = str(exc)
+        edit_plan.status = "render_failed"
+    edit_plan.plan = plan
+    db.commit()
+    db.refresh(edit_plan)
+    return edit_plan
 
 
 @router.post("/{edit_plan_id}/render-async")
@@ -217,6 +271,51 @@ def _local_path_from_media_url(url: str) -> Optional[Path]:
     if root not in target.parents and target != root:
         return None
     return target
+
+
+def _sanitize_caption_segments(raw_segments: list[dict]) -> list[dict]:
+    segments = []
+    for raw in raw_segments[:24]:
+        if not isinstance(raw, dict):
+            continue
+        text = str(raw.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start = max(float(raw.get("start") or 0), 0)
+            end = max(float(raw.get("end") or start + 2.2), start + 0.4)
+        except (TypeError, ValueError):
+            continue
+        segments.append({"start": round(start, 2), "end": round(end, 2), "text": text[:42]})
+    return sorted(segments, key=lambda item: item["start"])
+
+
+def _assign_bgm_asset(plan: dict, project_id: str, asset_id: str, db: Session) -> None:
+    if not asset_id:
+        plan.pop("sfx_asset", None)
+        bgm = plan.get("bgm") if isinstance(plan.get("bgm"), dict) else {}
+        bgm.pop("external_audio", None)
+        bgm.pop("external_audio_match_reason", None)
+        plan["bgm"] = bgm
+        return
+    asset = db.get(Asset, asset_id)
+    if not asset or asset.project_id != project_id:
+        raise HTTPException(status_code=404, detail="BGM asset not found")
+    if asset.type not in {"audio", "source_audio"} or not asset.original_url:
+        raise HTTPException(status_code=400, detail="BGM asset must be an audio asset")
+    metadata = asset.asset_metadata if isinstance(asset.asset_metadata, dict) else {}
+    plan["sfx_asset"] = {
+        "id": asset.id,
+        "filename": asset.filename,
+        "type": asset.type,
+        "source": metadata.get("source"),
+        "license": metadata.get("license"),
+        "match_reason": "移动端指定 BGM",
+    }
+    bgm = plan.get("bgm") if isinstance(plan.get("bgm"), dict) else {}
+    bgm["external_audio"] = asset.filename
+    bgm["external_audio_match_reason"] = "移动端指定 BGM"
+    plan["bgm"] = bgm
 
 
 def _broll_paths_from_plan(plan: dict, db: Session) -> list[str]:

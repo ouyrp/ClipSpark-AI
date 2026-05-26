@@ -20,6 +20,11 @@ def transcribe_audio(audio_path: str, public_base_url: str) -> dict:
         if result.get("status") == "succeeded":
             return result
 
+    local_result = _transcribe_with_faster_whisper(audio_path)
+    local_result["audio_info"] = audio_info
+    if local_result.get("status") == "succeeded":
+        return local_result
+
     if settings.asr_public_base_url:
         public_url = LocalStorage().public_url_for_path(audio_path, settings.asr_public_base_url or public_base_url)
         return {
@@ -36,7 +41,7 @@ def transcribe_audio(audio_path: str, public_base_url: str) -> dict:
         "text": "",
         "segments": [],
         "audio_info": audio_info,
-        "note": "未配置 OPENAI_API_KEY 或 ASR_PUBLIC_BASE_URL，暂不能执行真实 ASR。",
+        "note": "未配置 OPENAI_API_KEY、ASR_PUBLIC_BASE_URL，且未安装 faster-whisper，暂不能执行真实 ASR。",
     }
 
 
@@ -112,6 +117,51 @@ def _transcribe_with_openai(audio_path: str) -> dict:
             "status": "failed",
             "provider": "openai",
             "model": settings.openai_asr_model,
+            "text": "",
+            "segments": [],
+            "error": str(exc),
+        }
+
+
+def _transcribe_with_faster_whisper(audio_path: str) -> dict:
+    settings = get_settings()
+    target = Path(audio_path)
+    if not target.exists():
+        return {"status": "missing_audio", "text": "", "segments": []}
+    try:
+        from faster_whisper import WhisperModel
+    except Exception as exc:
+        return {
+            "status": "local_asr_unavailable",
+            "provider": "faster_whisper",
+            "model": settings.local_asr_model,
+            "text": "",
+            "segments": [],
+            "error": str(exc),
+        }
+    try:
+        model = WhisperModel(settings.local_asr_model, device="cpu", compute_type="int8")
+        raw_segments, _info = model.transcribe(str(target), vad_filter=True)
+        segments = []
+        texts = []
+        for segment in raw_segments:
+            text = str(segment.text or "").strip()
+            if not text:
+                continue
+            segments.append({"start": float(segment.start), "end": float(segment.end), "text": text})
+            texts.append(text)
+        return {
+            "status": "succeeded",
+            "provider": "faster_whisper",
+            "model": settings.local_asr_model,
+            "text": " ".join(texts).strip(),
+            "segments": segments,
+        }
+    except Exception as exc:
+        return {
+            "status": "failed",
+            "provider": "faster_whisper",
+            "model": settings.local_asr_model,
             "text": "",
             "segments": [],
             "error": str(exc),

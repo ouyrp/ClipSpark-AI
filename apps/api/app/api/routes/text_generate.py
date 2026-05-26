@@ -3,7 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.api.routes.generate import _prepare_plan_variant, _style_variants_for_asset
+from app.api.routes.generate import _attach_platform_exports, _prepare_plan_variant, _style_variants_for_asset
 from app.db.session import get_db
 from app.models.asset import Asset
 from app.models.edit_plan import EditPlan
@@ -116,6 +116,7 @@ def generate_from_text(payload: TextGenerateRequest, request: Request, db: Sessi
         plan.setdefault("ai_trace", ai_trace)
         _prepare_plan_variant(plan, index, asset.duration_seconds, creative_tone, asset_analysis, style_variants)
         _prepare_text_plan(plan, idea, index)
+        _attach_platform_exports(plan, payload.target_platform)
         job = RenderJob(project_id=project.id, edit_plan_id="", status="running", progress=10)
         try:
             render_path = storage.new_render_path()

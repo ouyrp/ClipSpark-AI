@@ -1,0 +1,18 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "ai.clipspark.android"
+    compileSdk 32
+
+    defaultConfig {
+        applicationId "ai.clipspark.android"
+        minSdk 23
+        targetSdk 32
+        versionCode 1
+        versionName "0.1.0"
+
+        buildConfigField "String", "DEFAULT_API_BASE_URL", "\"http://10.0.2.2:8000/api\""
+    }
+}

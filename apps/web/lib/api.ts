@@ -58,6 +58,18 @@ export type AssetSource = {
   notes?: string;
 };
 
+export type TemplatePreset = {
+  id: string;
+  name: string;
+  tone: string;
+  platform: string;
+  ratio: string;
+  goal: string;
+  tags: string[];
+  industry?: string[];
+  effect_bundle?: string[];
+};
+
 export type SourceSearchResult = {
   source: string;
   status: string;
@@ -213,6 +225,10 @@ export function listAssetSources() {
   return request<AssetSource[]>("/asset-sources");
 }
 
+export function listTemplatePresets() {
+  return request<TemplatePreset[]>("/asset-sources/templates");
+}
+
 export function listLocalMusic(query = "", usableOnly = false, limit = 24) {
   const params = new URLSearchParams();
   if (query.trim()) params.set("q", query.trim());
@@ -261,6 +277,8 @@ export function analyzeAsset(projectId: string, assetId: string, aiProvider?: st
 export function generatePlans(input: {
   projectId: string;
   assetId: string;
+  assetIds?: string[];
+  bgmAssetId?: string;
   targetPlatform: string;
   aspectRatio: string;
   versionCount: number;
@@ -272,6 +290,8 @@ export function generatePlans(input: {
     method: "POST",
     body: JSON.stringify({
       asset_id: input.assetId,
+      asset_ids: input.assetIds,
+      bgm_asset_id: input.bgmAssetId,
       target_platform: input.targetPlatform,
       aspect_ratio: input.aspectRatio,
       version_count: input.versionCount,
@@ -311,6 +331,7 @@ export function updateEditPlan(
     title?: string;
     hook?: string;
     caption_lines?: string[];
+    caption_segments?: Array<Record<string, any>>;
     visual_style?: string;
     effect_style?: string;
     bgm_style?: string;
@@ -339,4 +360,8 @@ export function rerenderEditPlanAsync(editPlanId: string) {
 
 export function editPlanDownloadUrl(editPlanId: string) {
   return `${API_BASE_URL}/edit-plans/${editPlanId}/download`;
+}
+
+export function editPlanCoverDownloadUrl(editPlanId: string) {
+  return `${API_BASE_URL}/edit-plans/${editPlanId}/cover-download`;
 }

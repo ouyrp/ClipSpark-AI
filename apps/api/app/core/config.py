@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     openai_text_model: str = "gpt-4o-mini"
     openai_vision_model: str = "gpt-4o-mini"
     openai_asr_model: str = "whisper-1"
+    local_asr_model: str = "small"
 
     doubao_api_key: str = ""
     doubao_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"

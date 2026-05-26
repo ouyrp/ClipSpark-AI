@@ -12,12 +12,14 @@ import {
   Project,
   RenderJob,
   SourceSearchResult,
+  TemplatePreset,
   VisionTestResult,
   analyzeAsset,
   createFeedback,
   createProject,
   deleteAsset,
   deleteProject,
+  editPlanCoverDownloadUrl,
   editPlanDownloadUrl,
   generateFromText,
   generatePlans,
@@ -31,6 +33,7 @@ import {
   listLocalMusic,
   listProjects,
   listRenderJobs,
+  listTemplatePresets,
   rerenderEditPlan,
   rerenderEditPlanAsync,
   searchAssetSources,
@@ -42,9 +45,9 @@ import {
 } from "../lib/api";
 
 type Step = "idle" | "creating" | "uploading" | "generating" | "done" | "error";
-type View = "create" | "templates" | "analysis" | "works" | "cover" | "viral" | "talking" | "sales";
+type View = "create" | "templates" | "analysis" | "works" | "project" | "cover" | "viral" | "talking" | "sales";
 
-const templates = [
+const fallbackTemplates: TemplatePreset[] = [
   {
     id: "cinematic",
     name: "电影风短片",
@@ -149,8 +152,10 @@ export function Generator() {
   const [aiProvider, setAiProvider] = useState("doubao");
   const [userGoal, setUserGoal] = useState("根据上传素材生成 3 条不同风格短片：素材匹配风、动漫风、季节氛围风。");
   const [ideaText, setIdeaText] = useState("做一条 AI 获客销售系统的短视频，突出自动找客户、自动跟进、提升成交效率。");
+  const [files, setFiles] = useState<File[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [supplementalFile, setSupplementalFile] = useState<File | null>(null);
+  const [selectedBgmAssetId, setSelectedBgmAssetId] = useState("");
   const [analysisFile, setAnalysisFile] = useState<File | null>(null);
   const [analysisResult, setAnalysisResult] = useState<Record<string, any> | null>(null);
   const [step, setStep] = useState<Step>("idle");
@@ -166,8 +171,10 @@ export function Generator() {
   const [libraryRenderJobs, setLibraryRenderJobs] = useState<RenderJob[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [selectedCoverPlanId, setSelectedCoverPlanId] = useState("");
+  const [selectedProjectId, setSelectedProjectId] = useState("");
   const [coverTitle, setCoverTitle] = useState("");
   const [assetSources, setAssetSources] = useState<AssetSource[]>([]);
+  const [templatePresets, setTemplatePresets] = useState<TemplatePreset[]>(fallbackTemplates);
   const [sourceQuery, setSourceQuery] = useState("AI sales background");
   const [sourceProvider, setSourceProvider] = useState("pexels");
   const [sourceKind, setSourceKind] = useState("videos");
@@ -186,13 +193,15 @@ export function Generator() {
 
   const allPlans = useMemo(() => [...plans, ...libraryPlans], [plans, libraryPlans]);
   const selectedCoverPlan = allPlans.find((item) => item.id === selectedCoverPlanId) ?? allPlans[0];
+  const currentProjectAssets = project ? libraryAssets[project.id] ?? [] : [];
+  const currentProjectAudioAssets = currentProjectAssets.filter((item) => item.type === "audio" || item.type === "source_audio");
 
   useEffect(() => {
     void refreshConfigStatus();
   }, []);
 
   useEffect(() => {
-    if ((view === "works" || view === "cover") && libraryProjects.length === 0) {
+    if ((view === "works" || view === "project" || view === "cover") && libraryProjects.length === 0) {
       void refreshLibrary();
     }
     if (view === "templates" && assetSources.length === 0) {
@@ -264,8 +273,9 @@ export function Generator() {
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!file && !asset) {
-      setError("请先选择一个视频文件，或从素材库导入一个视频。");
+    const uploadFiles = files.length ? files : file ? [file] : [];
+    if (uploadFiles.length === 0 && !asset) {
+      setError("请先选择一个或多个视频文件，或从素材库导入一个视频。");
       return;
     }
 
@@ -277,10 +287,17 @@ export function Generator() {
       setProject(createdProject);
 
       let selectedAsset = asset;
-      if (file) {
+      let uploadedAssets: Asset[] = selectedAsset ? [selectedAsset] : [];
+      if (uploadFiles.length > 0) {
         setStep("uploading");
-        selectedAsset = await uploadAsset(createdProject.id, file);
-        setAsset(selectedAsset);
+        uploadedAssets = [];
+        for (const item of uploadFiles) {
+          uploadedAssets.push(await uploadAsset(createdProject.id, item));
+        }
+        selectedAsset = uploadedAssets.find(isVideoAsset) ?? null;
+        if (selectedAsset) {
+          setAsset(selectedAsset);
+        }
       }
       if (!selectedAsset) {
         throw new Error("没有可用素材。");
@@ -293,6 +310,8 @@ export function Generator() {
       const generatedPlans = await generatePlans({
         projectId: createdProject.id,
         assetId: selectedAsset.id,
+        assetIds: uploadedAssets.filter(isVideoAsset).map((item) => item.id),
+        bgmAssetId: selectedBgmAssetId || undefined,
         targetPlatform,
         aspectRatio,
         versionCount: 3,
@@ -301,6 +320,8 @@ export function Generator() {
         aiProvider,
       });
       setPlans(generatedPlans);
+      setFiles([]);
+      setFile(null);
       setStep("done");
       await refreshLibrary();
     } catch (err) {
@@ -362,6 +383,10 @@ export function Generator() {
       if (isVideoAsset(uploaded)) {
         setAsset(uploaded);
         setFile(null);
+        setFiles([]);
+      }
+      if (uploaded.type === "audio" || uploaded.type === "source_audio") {
+        setSelectedBgmAssetId(uploaded.id);
       }
       setSupplementalFile(null);
       setStep("done");
@@ -425,6 +450,7 @@ export function Generator() {
         title: String(item.plan.title ?? ""),
         hook: String(item.plan.hook ?? ""),
         caption_lines: normalizeCaptionLines(item.plan.caption_lines),
+        caption_segments: normalizeCaptionSegments(item.plan.caption_segments),
         visual_style: String(item.plan.visual_style ?? "vivid_pain_point"),
         effect_style: String(item.plan.effect_style ?? "vignette_focus"),
         bgm_style: String(item.plan.bgm?.style ?? "tech_pulse"),
@@ -483,6 +509,7 @@ export function Generator() {
         title: coverTitle,
         hook: String(selectedCoverPlan.plan.hook ?? ""),
         caption_lines: normalizeCaptionLines(selectedCoverPlan.plan.caption_lines),
+        caption_segments: normalizeCaptionSegments(selectedCoverPlan.plan.caption_segments),
         visual_style: String(selectedCoverPlan.plan.visual_style ?? "vivid_pain_point"),
         effect_style: String(selectedCoverPlan.plan.effect_style ?? "vignette_focus"),
         bgm_style: String(selectedCoverPlan.plan.bgm?.style ?? "tech_pulse"),
@@ -513,9 +540,12 @@ export function Generator() {
   async function refreshAssetSources() {
     setSourceLoading(true);
     try {
-      const [sources, localMusic] = await Promise.all([listAssetSources(), listLocalMusic("", sourceUsableOnly)]);
+      const [sources, localMusic, remoteTemplates] = await Promise.all([listAssetSources(), listLocalMusic("", sourceUsableOnly), listTemplatePresets()]);
       setAssetSources(sources);
       setSourceSearch(localMusic);
+      if (remoteTemplates.length > 0) {
+        setTemplatePresets(remoteTemplates);
+      }
     } finally {
       setSourceLoading(false);
     }
@@ -590,10 +620,11 @@ export function Generator() {
     try {
       const targetProject = project ?? (await createProject(projectName || "本地音乐素材项目"));
       setProject(targetProject);
-      await importLocalMusic(targetProject.id, {
+      const imported = await importLocalMusic(targetProject.id, {
         local_path: localPath,
         filename: String(item.filename ?? item.name ?? "local-music"),
       });
+      setSelectedBgmAssetId(imported.id);
       setView("create");
       await refreshLibrary();
     } catch (err) {
@@ -622,6 +653,7 @@ export function Generator() {
       setAsset(assetItem);
     }
     setFile(null);
+    setFiles([]);
     setView("create");
   }
 
@@ -636,7 +668,15 @@ export function Generator() {
     const primaryAsset = projectAssets.find((item) => item.id === planItem.asset_id);
     setAsset(primaryAsset && isVideoAsset(primaryAsset) ? primaryAsset : null);
     setFile(null);
+    setFiles([]);
     setView("create");
+  }
+
+  function openProjectDetail(projectItem: Project) {
+    setSelectedProjectId(projectItem.id);
+    setProject(projectItem);
+    setProjectName(projectItem.name);
+    setView("project");
   }
 
   async function removeAsset(projectId: string, assetId: string) {
@@ -657,7 +697,7 @@ export function Generator() {
     await refreshLibrary();
   }
 
-  function applyTemplate(template: (typeof templates)[number]) {
+  function applyTemplate(template: TemplatePreset) {
     setCreativeTone(template.tone);
     setTargetPlatform(template.platform);
     setAspectRatio(template.ratio);
@@ -712,6 +752,7 @@ export function Generator() {
       {view === "templates" && renderTemplates()}
       {view === "analysis" && renderAnalysis()}
       {view === "works" && renderWorks()}
+      {view === "project" && renderProjectDetail()}
       {view === "cover" && renderCover()}
       {view === "viral" && renderWorkflow("viral")}
       {view === "talking" && renderWorkflow("talking")}
@@ -774,12 +815,13 @@ export function Generator() {
           <p className="introText">选择一个剪辑基调，系统会回填平台、比例、风格目标和特效策略，再进入一键成片。</p>
         </section>
         <section className="templateGrid">
-          {templates.map((item) => (
+          {templatePresets.map((item) => (
             <article className="templateCard" key={item.id}>
               <div className={`templatePreview ${item.id}`} />
               <h3>{item.name}</h3>
               <p>{item.goal}</p>
               <p>{item.tags.map((tag) => <span className="pill" key={tag}>{tag}</span>)}</p>
+              {Array.isArray(item.effect_bundle) && item.effect_bundle.length > 0 && <p className="muted">特效组合：{item.effect_bundle.join(" / ")}</p>}
               <button className="button" type="button" onClick={() => applyTemplate(item)}>套用模板</button>
             </article>
           ))}
@@ -978,6 +1020,7 @@ export function Generator() {
               <article className="workCard" key={item.id}>
                 <h3>{item.name}</h3>
                 <p><span className="pill">{item.status}</span><span className="pill">{projectPlans.length} 个方案</span><span className="pill">{projectJobs.length} 个渲染任务</span></p>
+                <button className="miniButton" type="button" onClick={() => openProjectDetail(item)}>项目详情</button>
                 {(libraryAssets[item.id] ?? []).map((projectAsset) => (
                   <div className="assetRow" key={projectAsset.id}>
                     <span>{assetTypeLabel(projectAsset.type)} · {projectAsset.filename} · {projectAsset.duration_seconds ?? "-"}s</span>
@@ -1006,6 +1049,61 @@ export function Generator() {
             );
           })}
         </section>
+      </main>
+    );
+  }
+
+  function renderProjectDetail() {
+    const currentProject = libraryProjects.find((item) => item.id === selectedProjectId) ?? project;
+    const projectAssets = currentProject ? libraryAssets[currentProject.id] ?? [] : [];
+    const projectPlans = currentProject ? libraryPlans.filter((plan) => plan.project_id === currentProject.id) : [];
+    const projectJobs = currentProject ? libraryRenderJobs.filter((job) => job.project_id === currentProject.id) : [];
+    return (
+      <main className="wideMain">
+        <section className="intro">
+          <p className="eyebrow">project desk</p>
+          <h1>{currentProject?.name ?? "项目详情"}</h1>
+          <p className="introText">集中查看项目素材、生成方案、渲染任务和可继续操作的剪辑入口。</p>
+          <div className="heroActions">
+            <button className="button compactButton" type="button" onClick={() => setView("create")}>继续生成</button>
+            <button className="ghostButton" type="button" onClick={() => void refreshLibrary()}>刷新项目</button>
+          </div>
+        </section>
+        {!currentProject && <section className="panel emptyPanel">请先从作品页选择一个项目。</section>}
+        {currentProject && (
+          <section className="projectDesk">
+            <div className="panel">
+              <div className="panelTitle"><span>素材</span><strong>{projectAssets.length}</strong></div>
+              <div className="stackList">
+                {projectAssets.map((projectAsset) => (
+                  <div className="assetRow" key={projectAsset.id}>
+                    <span>{assetTypeLabel(projectAsset.type)} · {projectAsset.filename} · {projectAsset.duration_seconds ?? "-"}s</span>
+                    <button className="miniButton" type="button" disabled={!isVideoAsset(projectAsset)} onClick={() => void useAsset(currentProject, projectAsset)}>
+                      {isVideoAsset(projectAsset) ? "用它生成" : "辅助素材"}
+                    </button>
+                    <button className="miniButton danger" type="button" onClick={() => void removeAsset(currentProject.id, projectAsset.id)}>删除</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="panel">
+              <div className="panelTitle"><span>渲染任务</span><strong>{projectJobs.length}</strong></div>
+              <div className="stackList">
+                {projectJobs.length === 0 && <p className="muted">暂无渲染任务。</p>}
+                {projectJobs.map((job) => (
+                  <p className="muted" key={job.id}>渲染：{renderJobLabel(job)} · {job.progress}%{job.error_message ? ` · ${job.error_message}` : ""}</p>
+                ))}
+              </div>
+            </div>
+            <div className="panel projectPlanPanel">
+              <div className="panelTitle"><span>剪辑方案</span><strong>{projectPlans.length}</strong></div>
+              <div className="stack">
+                {projectPlans.length === 0 && <EmptyWorkbench />}
+                {projectPlans.map((plan, index) => <PlanCard item={plan} index={index} key={plan.id} editable />)}
+              </div>
+            </div>
+          </section>
+        )}
       </main>
     );
   }
@@ -1056,7 +1154,15 @@ export function Generator() {
     return (
       <>
         <label className="field"><span className="label">项目名称</span><input className="input" value={projectName} onChange={(event) => setProjectName(event.target.value)} /></label>
-        <label className="field"><span className="label">视频素材</span><input className="input" type="file" accept="video/*" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
+        <label className="field">
+          <span className="label">主视频素材（可多选）</span>
+          <input className="input" type="file" accept="video/*" multiple onChange={(event) => {
+            const nextFiles = Array.from(event.target.files ?? []);
+            setFiles(nextFiles);
+            setFile(nextFiles[0] ?? null);
+          }} />
+        </label>
+        {files.length > 0 && <p className="muted">已选择 {files.length} 个主视频：{files.map((item) => item.name).join(" / ")}</p>}
         <label className="field">
           <span className="label">辅助素材（B-roll / BGM / 音效）</span>
           <input className="input" type="file" accept="video/*,audio/*,image/*" onChange={(event) => setSupplementalFile(event.target.files?.[0] ?? null)} />
@@ -1064,6 +1170,14 @@ export function Generator() {
         <button className="secondaryButton fullButton" disabled={!supplementalFile || ["creating", "uploading", "generating"].includes(step)} type="button" onClick={() => void uploadSupplementalAsset()}>
           上传到当前项目素材库
         </button>
+        <label className="field">
+          <span className="label">指定 BGM</span>
+          <select className="select" value={selectedBgmAssetId} onChange={(event) => setSelectedBgmAssetId(event.target.value)}>
+            <option value="">AI 自动匹配 BGM</option>
+            {currentProjectAudioAssets.map((item) => <option key={item.id} value={item.id}>{item.filename}</option>)}
+          </select>
+        </label>
+        {currentProjectAudioAssets.length === 0 && <p className="muted">可先上传音频或在素材库导入本地音乐，再手动指定 BGM。</p>}
         <label className="field"><span className="label">目标平台</span><PlatformSelect /></label>
         <label className="field"><span className="label">画面比例</span><RatioSelect /></label>
         <label className="field"><span className="label">效果基调</span><ToneSelect /></label>
@@ -1151,6 +1265,7 @@ export function Generator() {
         <p className="muted">AI 风格：{String(item.plan.visual_style ?? "-")} / {String(item.plan.effect_style ?? "-")} / {String(item.plan.bgm?.style ?? "-")}</p>
         {item.plan.analysis_summary && <p className="muted">素材理解：{String(item.plan.analysis_summary)}</p>}
         {item.plan.strategy_note && <p className="muted">策略：{String(item.plan.strategy_note)}</p>}
+        {item.plan.timeline_summary && <p className="muted">时间线：{String(item.plan.timeline_summary)}</p>}
         {item.plan.broll_asset && <p className="muted">叠加画面素材：{String(item.plan.broll_asset.filename ?? "-")}</p>}
         {item.plan.sfx_asset && <p className="muted">混入音频素材：{String(item.plan.sfx_asset.filename ?? "-")}{item.plan.sfx_asset.match_reason ? ` · ${String(item.plan.sfx_asset.match_reason)}` : ""}</p>}
         {item.plan.image_asset && <p className="muted">图片贴片素材：{String(item.plan.image_asset.filename ?? "-")}</p>}
@@ -1158,9 +1273,14 @@ export function Generator() {
         {Array.isArray(item.plan.render_features) && item.plan.render_features.length > 0 && (
           <p className="featureTags">{item.plan.render_features.map((feature: string) => <span key={feature}>{renderFeatureLabel(feature)}</span>)}</p>
         )}
+        {item.plan.primary_assets && <p className="muted">多主素材：{(item.plan.primary_assets as Array<Record<string, any>>).map((primary) => String(primary.filename ?? "")).filter(Boolean).join(" / ")}</p>}
         {item.plan.render_error && <p className="muted">渲染错误：{String(item.plan.render_error)}</p>}
         <p className="muted">{String(item.plan.publish_copy?.caption ?? "")}</p>
-        {typeof item.plan.preview_url === "string" && <a className="downloadButton" href={editPlanDownloadUrl(item.id)}>下载成片</a>}
+        <PlatformExports plan={item.plan} />
+        <div className="downloadRow">
+          {typeof item.plan.preview_url === "string" && <a className="downloadButton" href={editPlanDownloadUrl(item.id)}>下载成片</a>}
+          {typeof item.plan.cover_url === "string" && <a className="secondaryButton" href={editPlanCoverDownloadUrl(item.id)}>下载封面</a>}
+        </div>
         <div className="feedbackBar">
           <button className="miniButton" disabled={feedbackSavingId === `${item.id}:like`} onClick={() => void sendPlanFeedback(item, "like")} type="button">喜欢</button>
           <button className="miniButton" disabled={feedbackSavingId === `${item.id}:use`} onClick={() => void sendPlanFeedback(item, "use")} type="button">采用</button>
@@ -1177,6 +1297,15 @@ export function Generator() {
       <div className="editBox">
         <label className="field"><span className="label">标题修改</span><input className="input" value={String(item.plan.title ?? "")} onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, title: event.target.value, cover: { ...(typeof plan.cover === "object" ? plan.cover : {}), title: event.target.value } }))} /></label>
         <label className="field"><span className="label">字幕轻量编辑</span><textarea className="textarea" value={normalizeCaptionLines(item.plan.caption_lines).join("\n")} onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, caption_lines: event.target.value.split("\n") }))} /></label>
+        <label className="field">
+          <span className="label">逐句字幕时间轴（开始-结束 文案）</span>
+          <textarea
+            className="textarea"
+            value={formatCaptionSegments(item.plan.caption_segments, item.plan.caption_lines)}
+            onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, caption_segments: parseCaptionSegments(event.target.value) }))}
+            placeholder={"0.0-2.4 第一屏字幕\n2.4-5.0 第二屏字幕"}
+          />
+        </label>
         <div className="editGrid">
           <label className="field"><span className="label">模板选择</span><select className="select" value={String(item.plan.visual_style ?? "vivid_pain_point")} onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, visual_style: event.target.value }))}>{visualOptions()}</select></label>
           <label className="field"><span className="label">BGM 配置</span><select className="select" value={String(item.plan.bgm?.style ?? "tech_pulse")} onChange={(event) => updateLocalPlan(item.id, (plan) => ({ ...plan, bgm: { ...(plan.bgm ?? {}), style: event.target.value } }))}>{bgmOptions()}</select></label>
@@ -1194,7 +1323,7 @@ export function Generator() {
     return (
       <div className="configStrip">
         <span>AI：{aiReady.length ? aiReady.join(" / ") : "本地兜底"}</span>
-        <span>ASR：{configStatus?.asr.openai_whisper || configStatus?.asr.paraformer_public_callback ? "可用" : "未配置"}</span>
+        <span>ASR：{configStatus?.asr.openai_whisper || configStatus?.asr.paraformer_public_callback || configStatus?.asr.local_faster_whisper ? "可用" : "未配置"}</span>
         <span>素材源：{sourceReady.length ? sourceReady.join(" / ") : "需配置 Key"}</span>
         <button className="miniButton" type="button" disabled={aiTesting} onClick={() => void runAiTest()}>{aiTesting ? "AI 自检中..." : "测试当前 AI"}</button>
         {aiTest && <span>自检：{aiTest.status === "succeeded" ? `成功 · ${aiTest.ai_provider}/${aiTest.ai_model ?? "-"}` : `失败 · ${aiTest.error ?? aiTest.status}`}</span>}
@@ -1333,6 +1462,33 @@ function MiniPreview({
   );
 }
 
+function PlatformExports({ plan }: { plan: Record<string, any> }) {
+  const exports = plan.platform_exports;
+  if (!exports || typeof exports !== "object") {
+    return null;
+  }
+  const order = ["douyin", "xiaohongshu", "tiktok"];
+  return (
+    <div className="platformExports">
+      {order.map((platform) => {
+        const item = (exports as Record<string, any>)[platform];
+        if (!item || typeof item !== "object") {
+          return null;
+        }
+        const tags: unknown[] = Array.isArray(item.tags) ? item.tags : [];
+        return (
+          <div key={platform} className="platformCopy">
+            <strong>{platformLabel(platform)}</strong>
+            <span>{String(item.title ?? "")}</span>
+            <small>{String(item.caption ?? "")}</small>
+            <em>{tags.map((tag) => `#${String(tag).replace("#", "")}`).join(" ")}</em>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function visualOptions() {
   return (
     <>
@@ -1374,6 +1530,10 @@ function renderJobLabel(job: RenderJob) {
 function renderFeatureLabel(value: string) {
   const labels: Record<string, string> = {
     mute_source_audio: "已去原声",
+    source_audio_muted: "已去原声",
+    multi_clip_timeline: "多片段拼接",
+    smart_trim: "智能裁切",
+    resize: "比例适配",
     generated_bgm: "自动 BGM",
     auto_bgm_mix: "BGM 混音",
     caption_overlay: "字幕叠加",
@@ -1441,6 +1601,47 @@ function normalizeCaptionLines(value: unknown) {
     return value.map((line) => String(line)).filter(Boolean);
   }
   return [];
+}
+
+function normalizeCaptionSegments(value: unknown) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((segment) => {
+      if (!segment || typeof segment !== "object") return null;
+      const item = segment as Record<string, any>;
+      const start = Number(item.start ?? 0);
+      const end = Number(item.end ?? start + 2.2);
+      const text = String(item.text ?? "").trim();
+      if (!Number.isFinite(start) || !Number.isFinite(end) || !text) return null;
+      return { start: Math.max(start, 0), end: Math.max(end, start + 0.4), text };
+    })
+    .filter(Boolean) as Array<Record<string, any>>;
+}
+
+function formatCaptionSegments(value: unknown, fallbackLines: unknown) {
+  const segments = normalizeCaptionSegments(value);
+  if (segments.length) {
+    return segments.map((item) => `${Number(item.start).toFixed(1)}-${Number(item.end).toFixed(1)} ${String(item.text)}`).join("\n");
+  }
+  const lines = normalizeCaptionLines(fallbackLines);
+  return lines.map((line, index) => `${(index * 2.8).toFixed(1)}-${((index + 1) * 2.8).toFixed(1)} ${line}`).join("\n");
+}
+
+function parseCaptionSegments(value: string) {
+  return value
+    .split("\n")
+    .map((line) => {
+      const match = line.trim().match(/^(\d+(?:\.\d+)?)\s*[-~]\s*(\d+(?:\.\d+)?)\s+(.+)$/);
+      if (!match) return null;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const text = match[3].trim();
+      if (!Number.isFinite(start) || !Number.isFinite(end) || !text) return null;
+      return { start, end: Math.max(end, start + 0.4), text };
+    })
+    .filter(Boolean) as Array<Record<string, any>>;
 }
 
 function stepLabel(step: Step) {

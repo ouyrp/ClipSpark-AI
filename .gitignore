@@ -6,6 +6,7 @@ node_modules/
 .next/
 dist/
 build/
+.gradle/
 __pycache__/
 *.pyc
 *.tsbuildinfo
@@ -15,6 +16,8 @@ venv/
 *.db
 *.sqlite
 *.sqlite3
+local.properties
+apps/android/local.properties
 storage/uploads/*
 storage/videos/*
 storage/processed/*

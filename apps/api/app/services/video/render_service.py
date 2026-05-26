@@ -19,10 +19,8 @@ def render_preview_clip(
     image_paths: Optional[list[str]] = None,
 ) -> None:
     variant = int(plan.get("variant_index") or 0) % 3
-    clip = _first_clip(plan)
-    start = _safe_float(clip.get("source_start"), 0)
-    requested_end = _safe_float(clip.get("source_end"), start + 35)
-    duration = max(8, min(60, requested_end - start))
+    segments = _timeline_segments(plan)
+    duration = _timeline_duration(segments)
     title = str(plan.get("title") or "ClipSpark AI")
     hook = str(plan.get("hook") or "")
     width, height = _target_size(aspect_ratio)
@@ -35,28 +33,7 @@ def render_preview_clip(
     lead_volume = style["lead_volume"] * (bgm_volume / 0.22)
     sparkle_volume = style["sparkle_volume"] * (bgm_volume / 0.22)
 
-    video_filter = ",".join(
-        [
-            f"trim=start={start}:duration={duration}",
-            "setpts=PTS-STARTPTS",
-            f"scale={width}:{height}:force_original_aspect_ratio=increase",
-            f"crop={width}:{height}",
-            style["eq"],
-            "unsharp=5:5:0.6:3:3:0.2",
-            style["effect"],
-            style["motion"],
-            style["flash"],
-            "fade=t=in:st=0:d=0.35",
-            f"fade=t=out:st={fade_out_start}:d=0.4",
-            "drawbox=x=0:y=0:w=iw:h=270:color=black@0.46:t=fill",
-            style["accent"],
-            _drawtext(title, 48, 56, 54),
-            _drawtext(hook, 48, 142, 38),
-            "drawbox=x=0:y=ih-180:w=iw:h=180:color=black@0.28:t=fill",
-            _drawtext(caption, 48, "h-118", 34),
-            *_lyric_draw_filters(plan),
-        ]
-    )
+    video_filter = _timeline_video_filter(segments, width, height, style, fade_out_start, title, hook, caption, plan)
 
     broll_path = supplemental_paths[0] if supplemental_paths else ""
     audio_path = audio_paths[0] if audio_paths else ""
@@ -305,6 +282,7 @@ def render_text_video(output_path: str, plan: dict, aspect_ratio: str) -> None:
             _drawtext(caption, 74, 540, 34),
             "drawbox=x=0:y=ih-260:w=iw:h=260:color=0x0f172a@0.34:t=fill",
             _drawtext("AI 自动生成脚本 / 字幕 / 特效 / BGM", 74, "h-178", 34),
+            *_caption_segment_draw_filters(plan),
         ]
     )
 
@@ -502,6 +480,99 @@ def _first_clip(plan: dict) -> dict:
         if isinstance(first, dict):
             return first
     return {"source_start": 0, "source_end": 35}
+
+
+def _timeline_segments(plan: dict) -> list[dict]:
+    clips = plan.get("clips")
+    raw_clips = [clip for clip in clips if isinstance(clip, dict)] if isinstance(clips, list) else []
+    if not raw_clips:
+        raw_clips = [_first_clip(plan)]
+    segments = []
+    for clip in raw_clips[:4]:
+        start = _safe_float(clip.get("source_start"), 0)
+        end = _safe_float(clip.get("source_end"), start + 8)
+        length = max(2.5, min(18, end - start))
+        segments.append({"source_start": start, "duration": length})
+    if not segments:
+        segments.append({"source_start": 0, "duration": 8})
+    return segments
+
+
+def _timeline_duration(segments: list[dict]) -> float:
+    return max(8, min(60, sum(_safe_float(segment.get("duration"), 0) for segment in segments)))
+
+
+def _timeline_video_filter(
+    segments: list[dict],
+    width: int,
+    height: int,
+    style: dict,
+    fade_out_start: float,
+    title: str,
+    hook: str,
+    caption: str,
+    plan: dict,
+) -> str:
+    if len(segments) == 1:
+        segment = segments[0]
+        per_clip = [
+            f"trim=start={segment['source_start']}:duration={segment['duration']}",
+            "setpts=PTS-STARTPTS",
+            f"scale={width}:{height}:force_original_aspect_ratio=increase",
+            f"crop={width}:{height}",
+        ]
+        head = ",".join(per_clip)
+    else:
+        split_labels = "".join(f"[src{index}]" for index in range(len(segments)))
+        parts = [f"split={len(segments)}{split_labels}"]
+        clip_labels = []
+        for index, segment in enumerate(segments):
+            label = f"clip{index}"
+            clip_labels.append(f"[{label}]")
+            parts.append(
+                f"[src{index}]"
+                + ",".join(
+                    [
+                        f"trim=start={segment['source_start']}:duration={segment['duration']}",
+                        "setpts=PTS-STARTPTS",
+                        f"scale={width}:{height}:force_original_aspect_ratio=increase",
+                        f"crop={width}:{height}",
+                        _transition_filter(index),
+                    ]
+                )
+                + f"[{label}]"
+            )
+        parts.append("".join(clip_labels) + f"concat=n={len(segments)}:v=1:a=0")
+        head = ";".join(parts)
+
+    tail = ",".join(
+        [
+            style["eq"],
+            "unsharp=5:5:0.6:3:3:0.2",
+            style["effect"],
+            style["motion"],
+            style["flash"],
+            "fade=t=in:st=0:d=0.35",
+            f"fade=t=out:st={fade_out_start}:d=0.4",
+            "drawbox=x=0:y=0:w=iw:h=270:color=black@0.46:t=fill",
+            style["accent"],
+            _drawtext(title, 48, 56, 54),
+            _drawtext(hook, 48, 142, 38),
+            "drawbox=x=0:y=ih-180:w=iw:h=180:color=black@0.28:t=fill",
+            _drawtext(caption, 48, "h-118", 34),
+            *_caption_segment_draw_filters(plan),
+            *_lyric_draw_filters(plan),
+        ]
+    )
+    return f"{head},{tail}"
+
+
+def _transition_filter(index: int) -> str:
+    if index % 3 == 1:
+        return "fade=t=in:st=0:d=0.16"
+    if index % 3 == 2:
+        return "tblend=all_mode=lighten:all_opacity=0.08"
+    return "fade=t=in:st=0:d=0.10"
 
 
 def _text_duration(plan: dict) -> float:
@@ -799,6 +870,21 @@ def _lyric_draw_filters(plan: dict) -> list[str]:
         start = 2.2 + index * 3.2
         end = start + 3.0
         filters.append(_drawtext(text, "(w-text_w)/2", "h-304", 34, "white", f"between(t\\,{start:.2f}\\,{end:.2f})"))
+    return filters
+
+
+def _caption_segment_draw_filters(plan: dict) -> list[str]:
+    segments = plan.get("caption_segments") if isinstance(plan.get("caption_segments"), list) else []
+    filters = []
+    for segment in segments[:18]:
+        if not isinstance(segment, dict):
+            continue
+        text = str(segment.get("text") or "").strip()
+        if not text:
+            continue
+        start = _safe_float(segment.get("start"), 0)
+        end = max(_safe_float(segment.get("end"), start + 2.2), start + 0.4)
+        filters.append(_drawtext(text, "(w-text_w)/2", "h-250", 40, "white", f"between(t\\,{start:.2f}\\,{end:.2f})"))
     return filters
 
 

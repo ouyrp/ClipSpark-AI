@@ -413,6 +413,20 @@ button {
   text-decoration: none;
 }
 
+.downloadRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.downloadRow .downloadButton,
+.downloadRow .secondaryButton {
+  margin-top: 0;
+  text-decoration: none;
+}
+
 .sourcePanel {
   margin-top: 22px;
 }
@@ -544,9 +558,55 @@ button {
   font-weight: 800;
 }
 
+.platformExports {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.platformCopy {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  background: #f8fcff;
+}
+
+.platformCopy strong {
+  color: var(--brand-strong);
+  font-size: 13px;
+}
+
+.platformCopy span,
+.platformCopy small,
+.platformCopy em {
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1.45;
+}
+
 .sourceList {
   display: grid;
   gap: 4px;
+}
+
+.projectDesk {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.8fr) minmax(260px, 0.8fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.projectPlanPanel {
+  grid-column: 1 / -1;
+}
+
+.stackList {
+  display: grid;
+  gap: 10px;
 }
 
 .stack {
@@ -1005,9 +1065,11 @@ button {
   }
 
   .stack,
+  .projectDesk,
   .editGrid,
   .mediaPair,
   .mockPreviewRow,
+  .platformExports,
   .templateGrid,
   .workGrid,
   .analysisGrid,

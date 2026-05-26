@@ -36,6 +36,7 @@ def config_status() -> dict:
         "asr": {
             "openai_whisper": bool(settings.openai_api_key),
             "paraformer_public_callback": bool(settings.dashscope_api_key and settings.asr_public_base_url),
+            "local_faster_whisper": _module_available("faster_whisper"),
         },
         "asset_sources": {
             "pexels": bool(settings.pexels_api_key),
@@ -158,3 +159,11 @@ def _create_asr_test_audio(output_path: str) -> None:
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr[-600:] or "Failed to create ASR test audio")
+
+
+def _module_available(name: str) -> bool:
+    try:
+        __import__(name)
+        return True
+    except Exception:
+        return False

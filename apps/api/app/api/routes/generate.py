@@ -29,6 +29,10 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
     asset = db.get(Asset, payload.asset_id)
     if not asset or asset.project_id != project_id:
         raise HTTPException(status_code=404, detail="Asset not found")
+    primary_assets = _primary_assets(project_id, payload.asset_ids or [payload.asset_id], asset, db)
+    if not primary_assets:
+        primary_assets = [asset]
+    bgm_asset = _requested_bgm_asset(project_id, payload.bgm_asset_id, db)
 
     creative_tone = str(payload.creative_tone or "auto")
     context = {
@@ -47,6 +51,17 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
         "creative_tone": creative_tone,
         "ai_provider": payload.ai_provider,
         "effect_options": effect_options_for_prompt(creative_tone),
+        "primary_assets": [
+            {
+                "id": item.id,
+                "filename": item.filename,
+                "duration_seconds": item.duration_seconds,
+                "width": item.width,
+                "height": item.height,
+                "fps": item.fps,
+            }
+            for item in primary_assets
+        ],
     }
 
     context["asset_analysis"] = analyze_asset(
@@ -58,8 +73,10 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
     style_variants = _style_variants_for_asset(creative_tone, context)
     context["style_variants"] = style_variants
     context["strategy_intelligence"] = build_intelligence_context(context, db)
-    supplemental_assets = _supplemental_video_assets(project_id, asset.id, db)
+    supplemental_assets = _supplemental_video_assets(project_id, asset.id, db, [item.id for item in primary_assets])
     audio_assets = _supplemental_audio_assets(project_id, db)
+    if bgm_asset and all(item.id != bgm_asset.id for item in audio_assets):
+        audio_assets = [bgm_asset, *audio_assets]
     image_assets = _supplemental_image_assets(project_id, db)
     context["supplemental_assets"] = [
         {
@@ -130,8 +147,10 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
     for index, plan in enumerate(plans[: payload.version_count]):
         plan.setdefault("ai_trace", ai_trace)
         _prepare_plan_variant(plan, index, asset.duration_seconds, creative_tone, context["asset_analysis"], style_variants)
+        _attach_platform_exports(plan, payload.target_platform)
+        _attach_primary_asset_summary(plan, primary_assets)
         broll_paths = _assign_broll(plan, supplemental_assets, index, str(request.base_url))
-        audio_paths = _assign_audio_bed(plan, audio_assets, index, str(request.base_url))
+        audio_paths = _assign_audio_bed(plan, audio_assets, index, str(request.base_url), payload.bgm_asset_id)
         image_paths = _assign_image_overlay(plan, image_assets, index, str(request.base_url))
         job = RenderJob(project_id=project_id, edit_plan_id="", status="running", progress=10)
         try:
@@ -146,6 +165,7 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
             plan["preview_type"] = "rendered_clip"
             plan["render_features"] = [
                 "smart_trim",
+                "multi_clip_timeline",
                 "resize",
                 "title_overlay",
                 "style_effect",
@@ -198,13 +218,119 @@ def list_edit_plans(project_id: str, db: Session = Depends(get_db)) -> list[Edit
     return list(db.scalars(select(EditPlan).where(EditPlan.project_id == project_id).order_by(EditPlan.created_at.desc())).all())
 
 
-def _supplemental_video_assets(project_id: str, primary_asset_id: str, db: Session) -> list[Asset]:
+def _primary_assets(project_id: str, asset_ids: list[str], fallback: Asset, db: Session) -> list[Asset]:
+    ordered_ids = [fallback.id]
+    for asset_id in asset_ids:
+        if asset_id and asset_id not in ordered_ids:
+            ordered_ids.append(asset_id)
+    assets = []
+    for asset_id in ordered_ids[:8]:
+        item = db.get(Asset, asset_id)
+        if item and item.project_id == project_id and item.type in {"video", "source_video"} and item.original_url:
+            assets.append(item)
+    return assets
+
+
+def _requested_bgm_asset(project_id: str, asset_id: Optional[str], db: Session) -> Optional[Asset]:
+    if not asset_id:
+        return None
+    item = db.get(Asset, asset_id)
+    if not item or item.project_id != project_id:
+        raise HTTPException(status_code=404, detail="BGM asset not found")
+    if item.type not in {"audio", "source_audio"} or not item.original_url:
+        raise HTTPException(status_code=400, detail="BGM asset must be an audio asset")
+    return item
+
+
+def _supplemental_video_assets(project_id: str, primary_asset_id: str, db: Session, preferred_asset_ids: Optional[list[str]] = None) -> list[Asset]:
     assets = db.scalars(select(Asset).where(Asset.project_id == project_id).order_by(Asset.created_at.desc())).all()
-    return [
-        item
-        for item in assets
-        if item.id != primary_asset_id and item.type in {"video", "source_video"} and item.original_url
-    ][:3]
+    preferred_ids = [asset_id for asset_id in (preferred_asset_ids or []) if asset_id != primary_asset_id]
+    ordered = sorted(
+        [
+            item
+            for item in assets
+            if item.id != primary_asset_id and item.type in {"video", "source_video"} and item.original_url
+        ],
+        key=lambda item: preferred_ids.index(item.id) if item.id in preferred_ids else len(preferred_ids),
+    )
+    return ordered[:3]
+
+
+def _attach_primary_asset_summary(plan: dict, primary_assets: list[Asset]) -> None:
+    if len(primary_assets) <= 1:
+        return
+    plan["primary_assets"] = [
+        {
+            "id": item.id,
+            "filename": item.filename,
+            "duration_seconds": item.duration_seconds,
+        }
+        for item in primary_assets
+    ]
+    plan["timeline_summary"] = (
+        f"{plan.get('timeline_summary', '已生成多片段时间线。')} 已接收 {len(primary_assets)} 个主视频素材，"
+        "除首个主素材外会优先作为 B-roll/补充镜头参与画面包装。"
+    )
+
+
+def _attach_platform_exports(plan: dict, target_platform: str) -> None:
+    title = str(plan.get("title") or "AI 自动剪辑短片").strip()
+    hook = str(plan.get("hook") or "上传素材，AI 自动生成可发布短片。").strip()
+    caption_lines = [str(line).strip() for line in plan.get("caption_lines", []) if str(line).strip()] if isinstance(plan.get("caption_lines"), list) else []
+    keywords = _keywords_for_plan(plan)
+    exports = {
+        "douyin": {
+            "title": _limit_text(title, 28),
+            "tags": _unique_tags(["AI剪辑", "短视频", *keywords], 6),
+            "caption": _limit_text(f"{hook} {' '.join(caption_lines[:2])}", 90),
+        },
+        "xiaohongshu": {
+            "title": _limit_text(f"{title}｜{hook}", 36),
+            "tags": _unique_tags(["AI工具", "视频剪辑", "内容创作", *keywords], 8),
+            "caption": _limit_text(f"{hook}\n{chr(10).join(caption_lines[:3])}\n适合收藏后直接复用。", 180),
+        },
+        "tiktok": {
+            "title": _limit_text(title, 34),
+            "tags": _unique_tags(["AIvideo", "VideoEditing", "Shorts", *[item.replace(' ', '') for item in keywords]], 7),
+            "caption": _limit_text(f"{hook} {title}", 110),
+        },
+    }
+    plan["platform_exports"] = exports
+    if target_platform in exports:
+        plan["publish_copy"] = exports[target_platform]
+
+
+def _keywords_for_plan(plan: dict) -> list[str]:
+    text = " ".join(
+        [
+            str(plan.get("style_variant") or ""),
+            str(plan.get("visual_style") or ""),
+            str(plan.get("effect_style") or ""),
+            str((plan.get("bgm") or {}).get("style") if isinstance(plan.get("bgm"), dict) else ""),
+        ]
+    ).lower()
+    if any(token in text for token in ["fireworks", "festival", "喜庆", "烟花"]):
+        return ["喜庆", "烟花", "活动"]
+    if any(token in text for token in ["pixel", "anime", "hot_blood", "动漫"]):
+        return ["动漫风", "像素风", "热血"]
+    if any(token in text for token in ["snow", "winter", "sad", "季节"]):
+        return ["季节感", "雪景", "氛围"]
+    if "cinematic" in text:
+        return ["电影感", "氛围短片"]
+    return ["高光", "自动成片"]
+
+
+def _unique_tags(tags: list[str], limit: int) -> list[str]:
+    result = []
+    for tag in tags:
+        cleaned = str(tag).replace("#", "").strip()
+        if cleaned and cleaned not in result:
+            result.append(cleaned)
+    return result[:limit]
+
+
+def _limit_text(value: str, limit: int) -> str:
+    return value[:limit].strip()
 
 
 def _supplemental_audio_assets(project_id: str, db: Session) -> list[Asset]:
@@ -257,10 +383,10 @@ def _assign_image_overlay(plan: dict, image_assets: list[Asset], index: int, bas
     return [asset.original_url]
 
 
-def _assign_audio_bed(plan: dict, audio_assets: list[Asset], index: int, base_url: str) -> list[str]:
+def _assign_audio_bed(plan: dict, audio_assets: list[Asset], index: int, base_url: str, preferred_asset_id: Optional[str] = None) -> list[str]:
     if not audio_assets:
         return []
-    asset, match_reason = _choose_audio_asset(plan, audio_assets, index)
+    asset, match_reason = _choose_audio_asset(plan, audio_assets, index, preferred_asset_id)
     plan["sfx_asset"] = {
         "id": asset.id,
         "filename": asset.filename,
@@ -283,7 +409,11 @@ def _assign_audio_bed(plan: dict, audio_assets: list[Asset], index: int, base_ur
     return [asset.original_url]
 
 
-def _choose_audio_asset(plan: dict, audio_assets: list[Asset], index: int) -> tuple[Asset, str]:
+def _choose_audio_asset(plan: dict, audio_assets: list[Asset], index: int, preferred_asset_id: Optional[str] = None) -> tuple[Asset, str]:
+    if preferred_asset_id:
+        for asset in audio_assets:
+            if asset.id == preferred_asset_id:
+                return asset, "用户指定 BGM"
     bgm = plan.get("bgm") if isinstance(plan.get("bgm"), dict) else {}
     style_text = " ".join(
         [
@@ -445,27 +575,11 @@ def _prepare_plan_variant(
             ["卖点更清楚", "字幕自动包装", "适合预览发布"],
         ][index % 3]
 
-    clips = plan.get("clips")
-    if not isinstance(clips, list) or not clips or not isinstance(clips[0], dict):
-        clips = [{"source_start": 0, "source_end": 35, "timeline_start": 0, "timeline_end": 35}]
-        plan["clips"] = clips
-
-    clip = clips[0]
     duration = max(float(source_duration or 0), 0)
     target_len = 28 if index == 0 else 24 if index == 1 else 32
-
-    if duration > 0:
-        max_start = max(duration - min(target_len, duration), 0)
-        start = min(max_start, max(index * 0.28 * duration, 0))
-        end = min(duration, start + min(target_len, duration))
-    else:
-        start = index * 8
-        end = start + target_len
-
-    clip["source_start"] = round(start, 2)
-    clip["source_end"] = round(max(end, start + 4), 2)
-    clip["timeline_start"] = 0
-    clip["timeline_end"] = round(clip["source_end"] - clip["source_start"], 2)
+    plan["clips"] = _timeline_clips_for_variant(duration, target_len, index)
+    plan["duration"] = round(sum(clip["timeline_end"] - clip["timeline_start"] for clip in plan["clips"]), 2)
+    plan["timeline_summary"] = f"已按 {len(plan['clips'])} 个片段拼接：开场钩子 / 高光补充 / 结尾记忆点。"
 
 
 def _caption_lines_from_asr(asset_analysis: dict) -> list[str]:
@@ -476,6 +590,44 @@ def _caption_lines_from_asr(asset_analysis: dict) -> list[str]:
         text = str(audio.get("text") or "").strip()
         lines = [text[index : index + 18] for index in range(0, min(len(text), 54), 18)]
     return [line[:24] for line in lines if line][:3]
+
+
+def _timeline_clips_for_variant(source_duration: float, target_len: int, index: int) -> list[dict]:
+    if source_duration <= 0:
+        lengths = [8, 8, max(target_len - 16, 6)]
+        starts = [index * 3, index * 3 + 8, index * 3 + 16]
+    else:
+        usable_len = min(float(target_len), max(source_duration, 8))
+        if source_duration < 14:
+            lengths = [max(4, min(usable_len, source_duration))]
+            starts = [0]
+        else:
+            first_len = min(8, usable_len * 0.34)
+            second_len = min(9, usable_len * 0.33)
+            third_len = max(5, usable_len - first_len - second_len)
+            lengths = [first_len, second_len, third_len]
+            anchors = [
+                0.02 + index * 0.04,
+                0.36 + index * 0.08,
+                0.70 - index * 0.05,
+            ]
+            starts = [max(0, min(source_duration - length, source_duration * anchor)) for length, anchor in zip(lengths, anchors)]
+    clips = []
+    timeline = 0.0
+    for start, length in zip(starts, lengths):
+        safe_start = round(max(start, 0), 2)
+        safe_length = round(max(length, 2.5), 2)
+        clips.append(
+            {
+                "source_start": safe_start,
+                "source_end": round(safe_start + safe_length, 2),
+                "timeline_start": round(timeline, 2),
+                "timeline_end": round(timeline + safe_length, 2),
+                "role": ["hook", "proof", "ending"][len(clips) % 3],
+            }
+        )
+        timeline += safe_length
+    return clips[:3]
 
 
 def _merge_caption_lines(current: object, asr_lines: list[str]) -> list[str]:

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.core.config import get_settings
 from app.services.assets.source_registry import recommended_sources
+from app.services.effects.library import template_presets
 
 router = APIRouter(prefix="/asset-sources", tags=["asset-sources"])
 
@@ -16,6 +17,11 @@ router = APIRouter(prefix="/asset-sources", tags=["asset-sources"])
 @router.get("")
 def list_asset_sources() -> list[dict]:
     return recommended_sources()
+
+
+@router.get("/templates")
+def list_template_presets() -> list[dict]:
+    return template_presets()
 
 
 @router.get("/search")

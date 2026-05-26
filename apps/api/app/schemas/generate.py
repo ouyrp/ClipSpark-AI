@@ -6,6 +6,8 @@ from pydantic import BaseModel
 
 class GenerateRequest(BaseModel):
     asset_id: str
+    asset_ids: Optional[list[str]] = None
+    bgm_asset_id: Optional[str] = None
     target_platform: str = "douyin"
     aspect_ratio: str = "9:16"
     version_count: int = 3
@@ -40,9 +42,12 @@ class EditPlanRead(BaseModel):
 
 class EditPlanUpdate(BaseModel):
     title: Optional[str] = None
+    cover_title: Optional[str] = None
     hook: Optional[str] = None
     caption_lines: Optional[list[str]] = None
+    caption_segments: Optional[list[dict]] = None
     visual_style: Optional[str] = None
     effect_style: Optional[str] = None
     bgm_style: Optional[str] = None
     bgm_volume: Optional[float] = None
+    bgm_asset_id: Optional[str] = None
