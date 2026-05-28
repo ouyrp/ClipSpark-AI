@@ -149,6 +149,7 @@ export function Generator() {
   const [targetPlatform, setTargetPlatform] = useState("douyin");
   const [aspectRatio, setAspectRatio] = useState("9:16");
   const [creativeTone, setCreativeTone] = useState("auto");
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [aiProvider, setAiProvider] = useState("doubao");
   const [userGoal, setUserGoal] = useState("根据上传素材生成 3 条不同风格短片：素材匹配风、动漫风、季节氛围风。");
   const [ideaText, setIdeaText] = useState("做一条 AI 获客销售系统的短视频，突出自动找客户、自动跟进、提升成交效率。");
@@ -317,6 +318,7 @@ export function Generator() {
         versionCount: 3,
         userGoal,
         creativeTone,
+        templateId: selectedTemplateId || undefined,
         aiProvider,
       });
       setPlans(generatedPlans);
@@ -348,6 +350,7 @@ export function Generator() {
         aspectRatio,
         versionCount: 3,
         creativeTone,
+        templateId: selectedTemplateId || undefined,
         aiProvider,
       });
       if (generatedPlans[0]) {
@@ -698,6 +701,7 @@ export function Generator() {
   }
 
   function applyTemplate(template: TemplatePreset) {
+    setSelectedTemplateId(template.id);
     setCreativeTone(template.tone);
     setTargetPlatform(template.platform);
     setAspectRatio(template.ratio);
@@ -705,8 +709,21 @@ export function Generator() {
     setView("create");
   }
 
+  function selectTemplate(templateId: string) {
+    setSelectedTemplateId(templateId);
+    const template = templatePresets.find((item) => item.id === templateId);
+    if (!template) {
+      return;
+    }
+    setCreativeTone(template.tone);
+    setTargetPlatform(template.platform);
+    setAspectRatio(template.ratio);
+    setUserGoal(template.goal);
+  }
+
   function applyWorkflow(kind: keyof typeof workflowModules) {
     const workflow = workflowModules[kind];
+    setSelectedTemplateId("");
     setProjectName(workflow.projectName);
     setCreativeTone(workflow.tone);
     setTargetPlatform(workflow.platform);
@@ -1181,6 +1198,7 @@ export function Generator() {
         <label className="field"><span className="label">目标平台</span><PlatformSelect /></label>
         <label className="field"><span className="label">画面比例</span><RatioSelect /></label>
         <label className="field"><span className="label">效果基调</span><ToneSelect /></label>
+        <label className="field"><span className="label">剪辑模板</span><TemplateSelect /></label>
         <label className="field"><span className="label">AI 模型</span><ModelSelect /></label>
         <label className="field"><span className="label">文字想法成片</span><textarea className="textarea" value={ideaText} onChange={(event) => setIdeaText(event.target.value)} placeholder="例如：做一条喜庆开业活动短视频，要热闹、有烟花、适合抖音发布。" /></label>
         <label className="field"><span className="label">生成目标</span><textarea className="textarea" value={userGoal} onChange={(event) => setUserGoal(event.target.value)} /></label>
@@ -1193,6 +1211,7 @@ export function Generator() {
       <select className="select" value={targetPlatform} onChange={(event) => setTargetPlatform(event.target.value)}>
         <option value="douyin">抖音</option>
         <option value="xiaohongshu">小红书</option>
+        <option value="bilibili">B 站</option>
         <option value="kuaishou">快手</option>
         <option value="tiktok">TikTok</option>
         <option value="youtube_shorts">YouTube Shorts</option>
@@ -1219,6 +1238,17 @@ export function Generator() {
         <option value="anime">动漫风</option>
         <option value="high_energy">高能卡点</option>
         <option value="clean_product">干净产品风</option>
+      </select>
+    );
+  }
+
+  function TemplateSelect() {
+    return (
+      <select className="select" value={selectedTemplateId} onChange={(event) => selectTemplate(event.target.value)}>
+        <option value="">AI 自动套模板</option>
+        {templatePresets.map((item) => (
+          <option key={item.id} value={item.id}>{item.name}</option>
+        ))}
       </select>
     );
   }
@@ -1467,7 +1497,7 @@ function PlatformExports({ plan }: { plan: Record<string, any> }) {
   if (!exports || typeof exports !== "object") {
     return null;
   }
-  const order = ["douyin", "xiaohongshu", "tiktok"];
+  const order = ["douyin", "xiaohongshu", "bilibili", "tiktok"];
   return (
     <div className="platformExports">
       {order.map((platform) => {
@@ -1562,6 +1592,7 @@ function platformLabel(value: string) {
   const labels: Record<string, string> = {
     douyin: "抖音",
     xiaohongshu: "小红书",
+    bilibili: "B 站",
     kuaishou: "快手",
     tiktok: "TikTok",
     youtube_shorts: "YouTube Shorts",

@@ -1,3 +1,6 @@
+from typing import Optional
+
+
 EFFECT_LIBRARY = {
     "auto": {
         "label": "AI 自动判断",
@@ -127,3 +130,23 @@ def template_presets() -> list[dict]:
             "effect_bundle": ["soft_glow", "minimal_slide", "warm_brand"],
         },
     ]
+
+
+def template_by_id(template_id: Optional[str]) -> Optional[dict]:
+    if not template_id:
+        return None
+    for item in template_presets():
+        if item["id"] == template_id:
+            return item
+    return None
+
+
+def template_effect_options(template: Optional[dict], fallback_tone: str) -> dict:
+    if not template:
+        return effect_options_for_prompt(fallback_tone)
+    tone = str(template.get("tone") or fallback_tone or "auto")
+    options = dict(effect_options_for_prompt(tone))
+    bundle = [str(item) for item in template.get("effect_bundle", []) if str(item)]
+    if bundle:
+        options["template_bundle"] = bundle
+    return options

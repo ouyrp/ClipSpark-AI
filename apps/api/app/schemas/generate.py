@@ -13,6 +13,7 @@ class GenerateRequest(BaseModel):
     version_count: int = 3
     user_goal: Optional[str] = None
     creative_tone: str = "auto"
+    template_id: Optional[str] = None
     ai_provider: Optional[str] = None
 
 
@@ -23,6 +24,7 @@ class TextGenerateRequest(BaseModel):
     aspect_ratio: str = "9:16"
     version_count: int = 3
     creative_tone: str = "auto"
+    template_id: Optional[str] = None
     ai_provider: Optional[str] = None
 
 

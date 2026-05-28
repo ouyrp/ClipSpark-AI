@@ -14,11 +14,14 @@ public class PlanCardView extends LinearLayout {
     public interface Actions {
         void openUrl(String url);
         void download(String url, String filename, String mimeType);
+        void saveToGallery(String url, String filename, String mimeType);
+        void publishToPlatform(String editPlanId, String platform, String title, String caption, String url, String filename);
         void shareLink(String title, String url);
         void shareFile(String url, String filename, String mimeType);
         void applyEdit(String editPlanId, EditText titleEdit, EditText coverTitleEdit, EditText subtitleEdit, Spinner visualSpinner, Spinner bgmSpinner, Spinner bgmAssetSpinner);
         void renderCoverOnly(String editPlanId, EditText coverTitleEdit);
         void rerender(String editPlanId);
+        void feedback(String editPlanId, String action, String note);
         String normalizeMediaUrl(String url);
     }
 
@@ -28,11 +31,10 @@ public class PlanCardView extends LinearLayout {
         super(context);
         this.actions = actions;
         setOrientation(VERTICAL);
-        setPadding(dp(14), dp(14), dp(14), dp(14));
         LayoutParams params = new LayoutParams(-1, -2);
         params.setMargins(0, 0, 0, dp(12));
         setLayoutParams(params);
-        setBackgroundColor(Color.WHITE);
+        UiKit.card(this);
         build(index, item);
     }
 
@@ -55,8 +57,21 @@ public class PlanCardView extends LinearLayout {
         String editPlanId = item.optString("id", "");
         if (!editPlanId.isEmpty()) {
             addEditControls(item, plan, editPlanId);
+            addFeedbackControls(editPlanId);
         }
-        addMediaActions(index, plan);
+        addMediaActions(index, plan, editPlanId);
+    }
+
+    private void addFeedbackControls(String editPlanId) {
+        addView(label("反馈"));
+        Button like = button("喜欢");
+        like.setOnClickListener(view -> actions.feedback(editPlanId, "like", "Android 端喜欢该方案"));
+        Button adopt = primaryButton("采用");
+        adopt.setOnClickListener(view -> actions.feedback(editPlanId, "adopt", "Android 端采用该方案"));
+        addView(buttonRow(like, adopt));
+        Button dislike = dangerButton("不喜欢");
+        dislike.setOnClickListener(view -> actions.feedback(editPlanId, "dislike", "Android 端不喜欢该方案"));
+        addView(dislike);
     }
 
     private void addEditControls(JSONObject item, JSONObject plan, String editPlanId) {
@@ -88,47 +103,102 @@ public class PlanCardView extends LinearLayout {
         addView(label("具体 BGM 素材"));
         addView(bgmAssetSpinner);
 
-        Button saveAndRender = button("应用编辑并重渲染");
+        Button saveAndRender = primaryButton("应用编辑并重渲染");
         saveAndRender.setOnClickListener(view -> actions.applyEdit(editPlanId, titleEdit, coverTitleEdit, subtitleEdit, visualSpinner, bgmSpinner, bgmAssetSpinner));
         addView(saveAndRender);
 
         Button coverOnly = button("只重生成封面");
         coverOnly.setOnClickListener(view -> actions.renderCoverOnly(editPlanId, coverTitleEdit));
-        addView(coverOnly);
-
         Button retryRender = button("失败重试/重新渲染");
         retryRender.setOnClickListener(view -> actions.rerender(editPlanId));
-        addView(retryRender);
+        addView(buttonRow(coverOnly, retryRender));
     }
 
-    private void addMediaActions(int index, JSONObject plan) {
+    private void addMediaActions(int index, JSONObject plan, String editPlanId) {
         String previewUrl = actions.normalizeMediaUrl(plan.optString("preview_url", ""));
         if (!previewUrl.isEmpty()) {
-            Button openPreview = button("打开预览视频");
+            Button openPreview = primaryButton("打开预览视频");
             openPreview.setOnClickListener(view -> actions.openUrl(previewUrl));
-            addView(openPreview);
+            Button savePreview = primaryButton("保存视频到相册");
+            savePreview.setOnClickListener(view -> actions.saveToGallery(previewUrl, "clipspark-video-" + (index + 1) + ".mp4", "video/mp4"));
+            addView(buttonRow(openPreview, savePreview));
+
             Button downloadPreview = button("下载成片");
             downloadPreview.setOnClickListener(view -> actions.download(previewUrl, "clipspark-video-" + (index + 1) + ".mp4", "video/mp4"));
-            addView(downloadPreview);
+            Button sharePreviewFile = button("下载并分享视频文件");
+            sharePreviewFile.setOnClickListener(view -> actions.shareFile(previewUrl, "clipspark-video-" + (index + 1) + ".mp4", "video/mp4"));
+            addView(buttonRow(downloadPreview, sharePreviewFile));
+
+            addPlatformPublishButtons(index, plan, editPlanId, previewUrl);
+
             Button sharePreview = button("分享视频链接");
             sharePreview.setOnClickListener(view -> actions.shareLink("ClipSpark AI 成片预览", previewUrl));
             addView(sharePreview);
-            Button sharePreviewFile = button("下载并分享视频文件");
-            sharePreviewFile.setOnClickListener(view -> actions.shareFile(previewUrl, "clipspark-video-" + (index + 1) + ".mp4", "video/mp4"));
-            addView(sharePreviewFile);
         }
         String coverUrl = actions.normalizeMediaUrl(plan.optString("cover_url", ""));
         if (!coverUrl.isEmpty()) {
             Button openCover = button("打开封面图");
             openCover.setOnClickListener(view -> actions.openUrl(coverUrl));
-            addView(openCover);
+            Button saveCover = button("保存封面到相册");
+            saveCover.setOnClickListener(view -> actions.saveToGallery(coverUrl, "clipspark-cover-" + (index + 1) + ".jpg", "image/jpeg"));
+            addView(buttonRow(openCover, saveCover));
+
             Button downloadCover = button("下载封面");
             downloadCover.setOnClickListener(view -> actions.download(coverUrl, "clipspark-cover-" + (index + 1) + ".jpg", "image/jpeg"));
-            addView(downloadCover);
             Button shareCoverFile = button("下载并分享封面文件");
             shareCoverFile.setOnClickListener(view -> actions.shareFile(coverUrl, "clipspark-cover-" + (index + 1) + ".jpg", "image/jpeg"));
-            addView(shareCoverFile);
+            addView(buttonRow(downloadCover, shareCoverFile));
         }
+    }
+
+    private void addPlatformPublishButtons(int index, JSONObject plan, String editPlanId, String previewUrl) {
+        Button douyin = platformPublishButton(index, plan, editPlanId, previewUrl, "douyin", "发布到抖音");
+        Button xhs = platformPublishButton(index, plan, editPlanId, previewUrl, "xiaohongshu", "发布到小红书");
+        Button bilibili = platformPublishButton(index, plan, editPlanId, previewUrl, "bilibili", "发布到 B 站");
+        addView(buttonRow(douyin, xhs));
+        addView(bilibili);
+    }
+
+    private Button platformPublishButton(int index, JSONObject plan, String editPlanId, String previewUrl, String platform, String label) {
+        JSONObject copy = platformCopy(plan, platform);
+        String title = copy.optString("title", plan.optString("title", "ClipSpark AI 成片"));
+        String caption = publishText(copy);
+        Button button = primaryButton(label);
+        button.setOnClickListener(view -> actions.publishToPlatform(editPlanId, platform, title, caption, previewUrl, "clipspark-" + platform + "-" + (index + 1) + ".mp4"));
+        return button;
+    }
+
+    private JSONObject platformCopy(JSONObject plan, String platform) {
+        JSONObject exports = plan.optJSONObject("platform_exports");
+        if (exports != null) {
+            JSONObject item = exports.optJSONObject(platform);
+            if (item != null) {
+                return item;
+            }
+        }
+        JSONObject publishCopy = plan.optJSONObject("publish_copy");
+        return publishCopy == null ? new JSONObject() : publishCopy;
+    }
+
+    private String publishText(JSONObject copy) {
+        StringBuilder builder = new StringBuilder();
+        String caption = copy.optString("caption", "");
+        if (!caption.isEmpty()) {
+            builder.append(caption);
+        }
+        org.json.JSONArray tags = copy.optJSONArray("tags");
+        if (tags != null && tags.length() > 0) {
+            if (builder.length() > 0) {
+                builder.append("\n");
+            }
+            for (int index = 0; index < tags.length(); index++) {
+                if (index > 0) {
+                    builder.append(" ");
+                }
+                builder.append("#").append(tags.optString(index, "").replace("#", ""));
+            }
+        }
+        return builder.toString();
     }
 
     private EditText input(String hint, String value, boolean multiline) {
@@ -138,14 +208,14 @@ public class PlanCardView extends LinearLayout {
         input.setTextSize(15);
         input.setSingleLine(!multiline);
         input.setMinLines(multiline ? 3 : 1);
-        input.setBackgroundColor(Color.WHITE);
-        input.setPadding(dp(12), dp(8), dp(12), dp(8));
+        UiKit.input(input);
         return input;
     }
 
     private Spinner spinner(String[] values) {
         Spinner spinner = new Spinner(getContext());
         spinner.setAdapter(new android.widget.ArrayAdapter<>(getContext(), android.R.layout.simple_spinner_dropdown_item, values));
+        UiKit.spinner(spinner);
         return spinner;
     }
 
@@ -179,9 +249,32 @@ public class PlanCardView extends LinearLayout {
     private Button button(String value) {
         Button button = new Button(getContext());
         button.setText(value);
-        button.setAllCaps(false);
-        button.setGravity(android.view.Gravity.CENTER);
+        UiKit.secondaryButton(button);
+        UiKit.marginBottom(button, 7);
         return button;
+    }
+
+    private Button primaryButton(String value) {
+        Button button = new Button(getContext());
+        button.setText(value);
+        UiKit.primaryButton(button);
+        UiKit.marginBottom(button, 7);
+        return button;
+    }
+
+    private Button dangerButton(String value) {
+        Button button = new Button(getContext());
+        button.setText(value);
+        UiKit.dangerButton(button);
+        UiKit.marginBottom(button, 7);
+        return button;
+    }
+
+    private LinearLayout buttonRow(Button left, Button right) {
+        LinearLayout row = UiKit.buttonRow(getContext());
+        UiKit.addWeighted(row, left);
+        UiKit.addWeighted(row, right);
+        return row;
     }
 
     private TextView text(String value, int sp, String color, boolean bold) {

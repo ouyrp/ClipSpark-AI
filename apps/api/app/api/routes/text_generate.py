@@ -3,7 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.api.routes.generate import _attach_platform_exports, _prepare_plan_variant, _style_variants_for_asset
+from app.api.routes.generate import _apply_template_to_plan, _attach_platform_exports, _prepare_plan_variant, _style_variants_for_asset, _template_goal, _template_summary
 from app.db.session import get_db
 from app.models.asset import Asset
 from app.models.edit_plan import EditPlan
@@ -12,7 +12,7 @@ from app.models.render_job import RenderJob
 from app.schemas.generate import EditPlanRead, TextGenerateRequest
 from app.services.ai.fallback import fallback_edit_plans
 from app.services.ai.free_provider import build_free_provider
-from app.services.effects.library import effect_options_for_prompt
+from app.services.effects.library import template_by_id, template_effect_options
 from app.services.intelligence.strategy import build_intelligence_context
 from app.services.storage.local_storage import LocalStorage
 from app.services.video.render_service import render_cover_image, render_text_video
@@ -48,7 +48,9 @@ def generate_from_text(payload: TextGenerateRequest, request: Request, db: Sessi
     db.add(asset)
     db.flush()
 
-    creative_tone = str(payload.creative_tone or "auto")
+    template = template_by_id(payload.template_id)
+    creative_tone = str((template or {}).get("tone") or payload.creative_tone or "auto")
+    user_goal = _template_goal(idea, template) or idea
     asset_analysis = {
         "summary": f"文字想法：{idea}",
         "vision": {"status": "text_only", "message": "本次没有上传视频素材，AI 会根据文字生成脚本、字幕、特效和 BGM。"},
@@ -67,10 +69,12 @@ def generate_from_text(payload: TextGenerateRequest, request: Request, db: Sessi
         "target_platform": payload.target_platform,
         "aspect_ratio": payload.aspect_ratio,
         "version_count": payload.version_count,
-        "user_goal": idea,
+        "user_goal": user_goal,
         "creative_tone": creative_tone,
+        "template_id": payload.template_id,
+        "template": _template_summary(template),
         "ai_provider": payload.ai_provider,
-        "effect_options": effect_options_for_prompt(creative_tone),
+        "effect_options": template_effect_options(template, creative_tone),
         "asset_analysis": asset_analysis,
         "text_to_video": True,
     }
@@ -115,6 +119,7 @@ def generate_from_text(payload: TextGenerateRequest, request: Request, db: Sessi
     for index, plan in enumerate(plans[: payload.version_count]):
         plan.setdefault("ai_trace", ai_trace)
         _prepare_plan_variant(plan, index, asset.duration_seconds, creative_tone, asset_analysis, style_variants)
+        _apply_template_to_plan(plan, template, index)
         _prepare_text_plan(plan, idea, index)
         _attach_platform_exports(plan, payload.target_platform)
         job = RenderJob(project_id=project.id, edit_plan_id="", status="running", progress=10)
@@ -174,19 +179,40 @@ def _prepare_text_plan(plan: dict, idea: str, index: int) -> None:
     plan["duration"] = max(18, min(float(plan.get("duration") or 28), 35))
     plan["source_audio_muted"] = True
     plan["analysis_summary"] = "AI 已根据文字想法生成脚本、标题、字幕、特效和背景音乐。"
-    plan["strategy_note"] = "这是文字直出视频：无需上传素材，当前版本以动态图文、字幕包装、风格特效和自动 BGM 生成可预览短片。"
+    plan["strategy_note"] = (
+        f"{plan.get('strategy_note', '')} "
+        "这是文字直出视频：无需上传素材，当前版本以动态图文、字幕包装、风格特效和自动 BGM 生成可预览短片。"
+    ).strip()
     style_titles = ["烟花高光版", "动漫像素热血版", "季节情绪氛围版"]
     idea_lines = _idea_lines(idea)
-    plan["title"] = f"{idea_lines[0]} · {style_titles[index % len(style_titles)]}"
+    template_name = str(plan.get("template_name") or "").strip()
+    plan["title"] = f"{idea_lines[0]} · {template_name or style_titles[index % len(style_titles)]}"
     plan["hook"] = idea[:34]
+    effect_line = _text_template_effect_line(plan, index)
     plan["caption_lines"] = [
         idea_lines[0],
         idea_lines[1] if len(idea_lines) > 1 else "AI 自动生成可发布短视频",
-        ["烟花特效 + 热闹 BGM", "像素风 + 热血 BGM", "飘雪氛围 + 情绪 BGM"][index % 3],
+        effect_line,
     ]
     publish_copy = plan.get("publish_copy") if isinstance(plan.get("publish_copy"), dict) else {}
     publish_copy["caption"] = f"{idea[:48]} #AI短视频 #一键成片"
     plan["publish_copy"] = publish_copy
+
+
+def _text_template_effect_line(plan: dict, index: int) -> str:
+    bundle = plan.get("template_effect_bundle") if isinstance(plan.get("template_effect_bundle"), list) else []
+    text = " ".join(str(item) for item in bundle + [plan.get("visual_style"), plan.get("effect_style"), (plan.get("bgm") or {}).get("style") if isinstance(plan.get("bgm"), dict) else ""])
+    if any(token in text for token in ["fireworks", "festival"]):
+        return "烟花特效 + 热闹 BGM"
+    if any(token in text for token in ["pixel", "anime", "comic", "speed_lines", "hot_blood"]):
+        return "动漫像素风 + 热血 BGM"
+    if any(token in text for token in ["snow", "winter", "sad_piano"]):
+        return "飘雪氛围 + 情绪 BGM"
+    if any(token in text for token in ["cinematic", "film", "letterbox"]):
+        return "电影转场 + 氛围 BGM"
+    if any(token in text for token in ["product", "glow", "minimal", "warm_brand"]):
+        return "产品柔光 + 清爽 BGM"
+    return ["烟花特效 + 热闹 BGM", "像素风 + 热血 BGM", "飘雪氛围 + 情绪 BGM"][index % 3]
 
 
 def _idea_lines(idea: str) -> list[str]:

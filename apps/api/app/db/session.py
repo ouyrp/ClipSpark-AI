@@ -25,6 +25,6 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    from app.models import asset, edit_plan, feedback, project, render_job  # noqa: F401
+    from app.models import asset, edit_plan, feedback, project, publish_record, render_job  # noqa: F401
 
     Base.metadata.create_all(bind=engine)

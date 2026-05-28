@@ -48,6 +48,13 @@ class Settings(BaseSettings):
     pexels_api_key: str = ""
     freesound_api_key: str = ""
 
+    douyin_client_key: str = ""
+    douyin_client_secret: str = ""
+    bilibili_client_id: str = ""
+    bilibili_client_secret: str = ""
+    xiaohongshu_client_id: str = ""
+    xiaohongshu_client_secret: str = ""
+
     storage_driver: str = "local"
     local_storage_root: str = "../../storage"
     frontend_origin: str = "http://localhost:3000"

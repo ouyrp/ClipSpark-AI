@@ -4,10 +4,14 @@ import android.app.DownloadManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.widget.Toast;
 
 import java.io.File;
@@ -76,6 +80,35 @@ public class FileShareHelper {
         }
     }
 
+    public void saveToGallery(String url, String filename, String mimeType) throws Exception {
+        if (Build.VERSION.SDK_INT < 29) {
+            downloadMedia(url, filename, mimeType);
+            return;
+        }
+        ContentResolver resolver = context.getContentResolver();
+        boolean video = mimeType != null && mimeType.startsWith("video/");
+        Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES) + "/ClipSpark");
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri outputUri = resolver.insert(collection, values);
+        if (outputUri == null) {
+            throw new IllegalStateException("无法创建媒体库文件。");
+        }
+        try {
+            downloadToUri(url, outputUri);
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(outputUri, values, null, null);
+            Toast.makeText(context, "已保存到相册 ClipSpark。", Toast.LENGTH_SHORT).show();
+        } catch (Exception exc) {
+            resolver.delete(outputUri, null, null);
+            throw exc;
+        }
+    }
+
     public File downloadToShareFile(String url, String filename) throws Exception {
         File dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (dir == null) {
@@ -100,5 +133,28 @@ public class FileShareHelper {
             }
         }
         return file;
+    }
+
+    private void downloadToUri(String url, Uri outputUri) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(180000);
+        int code = connection.getResponseCode();
+        if (code < 200 || code >= 300) {
+            throw new IllegalStateException("下载失败 HTTP " + code);
+        }
+        try (
+            InputStream input = connection.getInputStream();
+            OutputStream output = context.getContentResolver().openOutputStream(outputUri)
+        ) {
+            if (output == null) {
+                throw new IllegalStateException("无法写入媒体库文件。");
+            }
+            byte[] buffer = new byte[64 * 1024];
+            int length;
+            while ((length = input.read(buffer)) != -1) {
+                output.write(buffer, 0, length);
+            }
+        }
     }
 }

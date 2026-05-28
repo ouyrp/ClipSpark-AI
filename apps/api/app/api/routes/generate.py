@@ -12,7 +12,7 @@ from app.models.render_job import RenderJob
 from app.schemas.generate import EditPlanRead, GenerateRequest
 from app.services.ai.fallback import fallback_edit_plans
 from app.services.ai.free_provider import build_free_provider
-from app.services.effects.library import effect_options_for_prompt
+from app.services.effects.library import effect_options_for_prompt, template_by_id, template_effect_options
 from app.services.intelligence.strategy import build_intelligence_context
 from app.services.storage.local_storage import LocalStorage
 from app.services.video.analysis import analyze_asset
@@ -34,7 +34,9 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
         primary_assets = [asset]
     bgm_asset = _requested_bgm_asset(project_id, payload.bgm_asset_id, db)
 
-    creative_tone = str(payload.creative_tone or "auto")
+    template = template_by_id(payload.template_id)
+    creative_tone = str((template or {}).get("tone") or payload.creative_tone or "auto")
+    user_goal = _template_goal(payload.user_goal, template)
     context = {
         "project_id": project.id,
         "project_name": project.name,
@@ -47,10 +49,12 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
         "target_platform": payload.target_platform,
         "aspect_ratio": payload.aspect_ratio,
         "version_count": payload.version_count,
-        "user_goal": payload.user_goal,
+        "user_goal": user_goal,
         "creative_tone": creative_tone,
+        "template_id": payload.template_id,
+        "template": _template_summary(template),
         "ai_provider": payload.ai_provider,
-        "effect_options": effect_options_for_prompt(creative_tone),
+        "effect_options": template_effect_options(template, creative_tone),
         "primary_assets": [
             {
                 "id": item.id,
@@ -147,6 +151,7 @@ def generate(project_id: str, payload: GenerateRequest, request: Request, db: Se
     for index, plan in enumerate(plans[: payload.version_count]):
         plan.setdefault("ai_trace", ai_trace)
         _prepare_plan_variant(plan, index, asset.duration_seconds, creative_tone, context["asset_analysis"], style_variants)
+        _apply_template_to_plan(plan, template, index)
         _attach_platform_exports(plan, payload.target_platform)
         _attach_primary_asset_summary(plan, primary_assets)
         broll_paths = _assign_broll(plan, supplemental_assets, index, str(request.base_url))
@@ -231,6 +236,30 @@ def _primary_assets(project_id: str, asset_ids: list[str], fallback: Asset, db: 
     return assets
 
 
+def _template_goal(user_goal: Optional[str], template: Optional[dict]) -> Optional[str]:
+    if not template:
+        return user_goal
+    template_goal = str(template.get("goal") or "").strip()
+    if user_goal and user_goal.strip() and user_goal.strip() != template_goal:
+        return f"{template_goal}\n用户补充目标：{user_goal.strip()}"
+    return template_goal or user_goal
+
+
+def _template_summary(template: Optional[dict]) -> Optional[dict]:
+    if not template:
+        return None
+    return {
+        "id": template.get("id"),
+        "name": template.get("name"),
+        "tone": template.get("tone"),
+        "platform": template.get("platform"),
+        "ratio": template.get("ratio"),
+        "tags": template.get("tags", []),
+        "industry": template.get("industry", []),
+        "effect_bundle": template.get("effect_bundle", []),
+    }
+
+
 def _requested_bgm_asset(project_id: str, asset_id: Optional[str], db: Session) -> Optional[Asset]:
     if not asset_id:
         return None
@@ -293,6 +322,11 @@ def _attach_platform_exports(plan: dict, target_platform: str) -> None:
             "title": _limit_text(title, 34),
             "tags": _unique_tags(["AIvideo", "VideoEditing", "Shorts", *[item.replace(' ', '') for item in keywords]], 7),
             "caption": _limit_text(f"{hook} {title}", 110),
+        },
+        "bilibili": {
+            "title": _limit_text(title, 80),
+            "tags": _unique_tags(["AI剪辑", "短视频", "创作工具", *keywords], 10),
+            "caption": _limit_text(f"{hook}\n{chr(10).join(caption_lines[:4])}\n\n由 ClipSpark AI 自动剪辑生成。", 250),
         },
     }
     plan["platform_exports"] = exports
@@ -580,6 +614,55 @@ def _prepare_plan_variant(
     plan["clips"] = _timeline_clips_for_variant(duration, target_len, index)
     plan["duration"] = round(sum(clip["timeline_end"] - clip["timeline_start"] for clip in plan["clips"]), 2)
     plan["timeline_summary"] = f"已按 {len(plan['clips'])} 个片段拼接：开场钩子 / 高光补充 / 结尾记忆点。"
+
+
+def _apply_template_to_plan(plan: dict, template: Optional[dict], index: int) -> None:
+    if not template:
+        return
+    bundle = [str(item) for item in template.get("effect_bundle", []) if str(item)]
+    plan["template"] = _template_summary(template)
+    plan["template_id"] = template.get("id")
+    plan["template_name"] = template.get("name")
+    plan["template_tags"] = template.get("tags", [])
+    plan["template_industry"] = template.get("industry", [])
+    if bundle:
+        plan["template_effect_bundle"] = bundle
+        _apply_effect_bundle(plan, bundle, index)
+    plan["strategy_note"] = (
+        f"{plan.get('strategy_note', 'AI 已生成剪辑策略。')} "
+        f"已套用「{template.get('name')}」模板，按模板的特效包、节奏和发布平台做成片包装。"
+    )
+    plan["timeline_summary"] = (
+        f"{plan.get('timeline_summary', '已生成时间线。')} "
+        f"模板目标：{str(template.get('goal') or '')[:80]}"
+    )
+
+
+def _apply_effect_bundle(plan: dict, bundle: list[str], index: int) -> None:
+    visual_by_effect = {
+        "letterbox_fade": "cinematic_warm",
+        "film_grain": "cinematic_warm",
+        "comic_flash": "anime_pop",
+        "speed_lines": "anime_pop",
+        "fireworks_pop": "festival_bright",
+        "rhythm_flash": "fast_impact",
+        "pixel_burst": "anime_pixel",
+        "zoom_punch": "fast_impact",
+        "soft_glow": "clean_product",
+        "minimal_slide": "clean_product",
+        "snow_fall": "winter_snow",
+    }
+    bgm_bundle = [item for item in bundle if item in {"cinematic_rise", "anime_upbeat", "festival_pulse", "upbeat_drive", "warm_brand", "hot_blood", "sad_piano"}]
+    effect_bundle = [item for item in bundle if item not in {"cinematic_rise", "anime_upbeat", "festival_pulse", "upbeat_drive", "warm_brand", "hot_blood", "sad_piano"}]
+    if effect_bundle:
+        selected_effect = effect_bundle[index % len(effect_bundle)]
+        plan["effect_style"] = selected_effect
+        plan["visual_style"] = visual_by_effect.get(selected_effect, plan.get("visual_style", "vivid_pain_point"))
+    if bgm_bundle:
+        bgm = plan.get("bgm") if isinstance(plan.get("bgm"), dict) else {}
+        bgm["style"] = bgm_bundle[index % len(bgm_bundle)]
+        bgm["volume"] = max(_safe_bgm_volume(bgm.get("volume")), 0.4)
+        plan["bgm"] = bgm
 
 
 def _caption_lines_from_asr(asset_analysis: dict) -> list[str]:

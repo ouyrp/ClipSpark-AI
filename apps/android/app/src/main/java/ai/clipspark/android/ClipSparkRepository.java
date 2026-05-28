@@ -97,6 +97,93 @@ public class ClipSparkRepository {
         return allPlans;
     }
 
+    public JSONArray loadProjectSummaries(int projectLimit) throws Exception {
+        JSONArray projects = new JSONArray(apiClient.get("/projects"));
+        JSONArray summaries = new JSONArray();
+        int limit = Math.min(projects.length(), projectLimit);
+        for (int index = 0; index < limit; index++) {
+            JSONObject project = projects.optJSONObject(index);
+            if (project == null) {
+                continue;
+            }
+            String projectId = project.optString("id", "");
+            if (projectId.isEmpty()) {
+                continue;
+            }
+            JSONArray assets = new JSONArray(apiClient.get("/projects/" + projectId + "/assets"));
+            JSONArray plans = new JSONArray(apiClient.get("/projects/" + projectId + "/generate/plans"));
+            JSONArray jobs = new JSONArray(apiClient.get("/render-jobs?project_id=" + projectId));
+            JSONObject summary = new JSONObject(project.toString());
+            summary.put("asset_count", assets.length());
+            summary.put("audio_count", countAssetsByType(assets, "audio") + countAssetsByType(assets, "source_audio"));
+            summary.put("video_count", countAssetsByType(assets, "video") + countAssetsByType(assets, "source_video"));
+            summary.put("plan_count", plans.length());
+            summary.put("render_job_count", jobs.length());
+            summary.put("latest_plan", plans.length() > 0 ? plans.optJSONObject(0) : null);
+            summaries.put(summary);
+        }
+        return summaries;
+    }
+
+    public JSONArray loadPlansForProject(String projectId) throws Exception {
+        JSONObject project = new JSONObject(apiClient.get("/projects/" + projectId));
+        JSONArray audioAssets = audioAssetsForProject(projectId);
+        JSONArray plans = new JSONArray(apiClient.get("/projects/" + projectId + "/generate/plans"));
+        for (int planIndex = 0; planIndex < plans.length(); planIndex++) {
+            JSONObject plan = plans.optJSONObject(planIndex);
+            if (plan != null) {
+                plan.put("project_name", project.optString("name", "项目"));
+                plan.put("audio_assets", audioAssets);
+            }
+        }
+        return plans;
+    }
+
+    public JSONArray loadRenderJobs(int limit) throws Exception {
+        JSONArray jobs = new JSONArray(apiClient.get("/render-jobs"));
+        return limitJobs(jobs, limit);
+    }
+
+    public JSONArray loadRenderJobsForProject(String projectId, int limit) throws Exception {
+        JSONArray jobs = new JSONArray(apiClient.get("/render-jobs?project_id=" + projectId));
+        return limitJobs(jobs, limit);
+    }
+
+    public JSONArray loadPublishPlatforms() throws Exception {
+        return new JSONArray(apiClient.get("/publish/platforms"));
+    }
+
+    public JSONObject loadPublishPackage(String editPlanId, String platform) throws Exception {
+        return new JSONObject(apiClient.get("/publish/edit-plans/" + editPlanId + "/" + platform));
+    }
+
+    public void recordPublish(String editPlanId, String platform, String title, String caption, String videoUrl, String coverUrl, String status) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("platform", platform);
+        body.put("status", status);
+        body.put("title", title);
+        body.put("caption", caption);
+        body.put("video_url", videoUrl);
+        body.put("cover_url", coverUrl);
+        body.put("metadata", new JSONObject().put("source", "android_app_share"));
+        apiClient.post("/publish/edit-plans/" + editPlanId + "/records", body);
+    }
+
+    public void sendFeedback(String editPlanId, String action, String note) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("action", action);
+        body.put("note", note);
+        apiClient.post("/feedback/edit-plans/" + editPlanId, body);
+    }
+
+    private JSONArray limitJobs(JSONArray jobs, int limit) {
+        JSONArray limited = new JSONArray();
+        for (int index = 0; index < jobs.length() && index < limit; index++) {
+            limited.put(jobs.optJSONObject(index));
+        }
+        return limited;
+    }
+
     public void updatePlan(String editPlanId, JSONObject payload) throws Exception {
         apiClient.patch("/edit-plans/" + editPlanId, payload);
     }
@@ -129,5 +216,16 @@ public class ClipSparkRepository {
             }
         }
         return audioAssets;
+    }
+
+    private int countAssetsByType(JSONArray assets, String expectedType) {
+        int count = 0;
+        for (int index = 0; index < assets.length(); index++) {
+            JSONObject asset = assets.optJSONObject(index);
+            if (asset != null && expectedType.equals(asset.optString("type", ""))) {
+                count++;
+            }
+        }
+        return count;
     }
 }

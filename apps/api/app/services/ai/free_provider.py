@@ -1,11 +1,11 @@
-import json
 from typing import Optional
 
 from openai import OpenAI
+from openai import APITimeoutError
 
 from app.core.config import get_settings
 from app.services.ai.prompts import build_edit_plan_prompt
-from app.services.ai.utils import image_to_data_url, parse_json_object
+from app.services.ai.utils import extract_plan_list, image_to_data_url, parse_json_object
 
 
 class OpenAICompatibleProvider:
@@ -30,9 +30,9 @@ class OpenAICompatibleProvider:
                 {"role": "user", "content": build_edit_plan_prompt(context)},
             ],
         )
-        data = json.loads(content)
-        plans = data.get("plans", [])
-        if not isinstance(plans, list):
+        data = parse_json_object(content)
+        plans = extract_plan_list(data)
+        if not plans:
             raise ValueError(f"{self.provider_id} 返回的 plans 不是数组")
         for plan in plans:
             if isinstance(plan, dict):
@@ -92,9 +92,14 @@ class OpenAICompatibleProvider:
                 model=model,
                 messages=messages,
                 response_format={"type": "json_object"},
+                max_tokens=1000,
             )
-        except Exception:
-            response = self.client.chat.completions.create(model=model, messages=messages)
+        except APITimeoutError:
+            raise
+        except Exception as exc:
+            if _is_timeout_error(exc):
+                raise
+            response = self.client.chat.completions.create(model=model, messages=messages, max_tokens=1000)
         return response.choices[0].message.content or "{}"
 
 
@@ -154,3 +159,8 @@ def build_free_provider(provider_id: Optional[str] = None) -> OpenAICompatiblePr
     from app.services.ai.bailian_provider import BailianProvider
 
     return BailianProvider()
+
+
+def _is_timeout_error(exc: Exception) -> bool:
+    text = f"{exc.__class__.__name__} {exc}".lower()
+    return "timeout" in text or "timed out" in text

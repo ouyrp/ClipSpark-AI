@@ -284,6 +284,7 @@ export function generatePlans(input: {
   versionCount: number;
   userGoal?: string;
   creativeTone: string;
+  templateId?: string;
   aiProvider?: string;
 }) {
   return request<EditPlan[]>(`/projects/${input.projectId}/generate`, {
@@ -297,6 +298,7 @@ export function generatePlans(input: {
       version_count: input.versionCount,
       user_goal: input.userGoal,
       creative_tone: input.creativeTone,
+      template_id: input.templateId,
       ai_provider: input.aiProvider,
     }),
   });
@@ -309,6 +311,7 @@ export function generateFromText(input: {
   aspectRatio: string;
   versionCount: number;
   creativeTone: string;
+  templateId?: string;
   aiProvider?: string;
 }) {
   return request<EditPlan[]>("/text-generate", {
@@ -320,6 +323,7 @@ export function generateFromText(input: {
       aspect_ratio: input.aspectRatio,
       version_count: input.versionCount,
       creative_tone: input.creativeTone,
+      template_id: input.templateId,
       ai_provider: input.aiProvider,
     }),
   });
